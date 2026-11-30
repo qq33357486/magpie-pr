@@ -114,23 +114,44 @@ func (l *Library) hubServerFor(t *Target) *Server {
 	if k := agent.KeyAt(base); k != gateway.Token {
 		s.Headers = map[string]string{"Authorization": "Bearer " + k}
 	}
+	ss := l.hubServers(t.Agent.ID)
+	s.CallTimeout = hubEntryCall(ss)
 	// Pi connects to a server it doesn't wait for (the hub's, reached by
 	// codemode) while the first prompt is already written, so only a
 	// description gives that prompt its line of what the hub serves
 	// (extensions/mcp, serverSummary): told the router's instructions
 	// alone, a Pi asked about a repository never saw DeepWiki (11-01)
 	if t.MCP != nil && t.MCP.Format == fmtPiNative {
-		ss := l.hubServers(t.Agent.ID)
 		s.about = gateway.HubLine(hubAbouts(ss))
 		for _, a := range ss {
-			if serverKey(a) == artifactsKey {
-				for _, n := range artifactsDirect {
-					s.direct = append(s.direct, gateway.HubToolName(a.Name, n))
-				}
+			for _, n := range ownDirect(a) {
+				s.direct = append(s.direct, gateway.HubToolName(a.Name, n))
 			}
 		}
 	}
 	return s
+}
+
+// hubCallMargin is how much longer than the longest call timeout among
+// the hub's servers an agent is given for a call of the hub: the hub ends
+// the call at the server's own, and the agent is told which server didn't
+// answer rather than reaching its own timeout first.
+const hubCallMargin = 10
+
+// hubEntryCall is the tool timeout of the hub's entry for an agent given
+// ss through it: the longest call timeout among them and hubCallMargin.
+// 0 when none is longer than the hub's own wait (gateway.HubCallWait),
+// which the agent's own timeout is over already: a shorter one would cut
+// the others' calls.
+func hubEntryCall(ss []*Server) int {
+	most := 0
+	for _, s := range ss {
+		most = max(most, s.CallTimeout)
+	}
+	if time.Duration(most)*time.Second <= gateway.HubCallWait() {
+		return 0
+	}
+	return most + hubCallMargin
 }
 
 // HubLink is the link that adds the hub to app, at this computer's
@@ -155,9 +176,10 @@ func HubLink(app string) (string, error) {
 // Why an agent with the hub on keeps each server's own entry (AgentView's
 // HubWhy).
 const (
-	hubNoRemote = "no-remote" // it reaches no server over HTTP (Claude Desktop)
-	hubTaken    = "taken"     // a library server is called magpie
-	hubOwn      = "own"       // the agent has an entry called magpie of its own
+	hubNoRemote   = "no-remote"  // it keeps its servers' own entries (Claude Desktop)
+	hubTaken      = "taken"      // a library server is called magpie
+	hubOwn        = "own"        // the agent has an entry called magpie of its own
+	hubUnreadable = "unreadable" // its MCP file could not be read
 )
 
 // hubFor is the hub's entry for t, or nil and why it isn't given one: the
@@ -172,19 +194,32 @@ func (l *Library) hubFor(t *Target, a *Applied, entries map[string]map[string]an
 		return nil, ""
 	}
 	hs := l.hubServerFor(t)
-	if err := t.MCP.supports(hs); err != nil {
-		return nil, hubNoRemote
-	}
-	if l.server(HubEntry) != nil {
-		return nil, hubTaken
-	}
-	if _, ok := entries[HubEntry]; ok && !slices.Contains(a.MCP, HubEntry) && !l.sharerWrote(t, HubEntry) {
-		return nil, hubOwn
-	}
-	if err := t.MCP.foreign(entries[HubEntry]); err != nil {
-		return nil, hubOwn
+	if why := l.hubWhy(t, a, entries, hs); why != "" {
+		return nil, why
 	}
 	return hs, ""
+}
+
+// hubWhy is why t can't take the router's entry hs, "" when it can,
+// whether or not any server is ticked for it yet: reachNow asks it before
+// Turn all on gives an agent its first server.
+func (l *Library) hubWhy(t *Target, a *Applied, entries map[string]map[string]any, hs *Server) string {
+	// Claude Desktop takes a remote server only in magpie's profile,
+	// which goes when it leaves magpie's gateway: the servers it runs
+	// stay in its own file, each in its own entry
+	if err := t.MCP.supports(hs); err != nil || !t.MCP.takes(hs) {
+		return hubNoRemote
+	}
+	if l.server(HubEntry) != nil {
+		return hubTaken
+	}
+	if _, ok := entries[HubEntry]; ok && !slices.Contains(a.MCP, HubEntry) && !l.sharerWrote(t, HubEntry) {
+		return hubOwn
+	}
+	if err := t.MCP.foreign(entries[HubEntry]); err != nil {
+		return hubOwn
+	}
+	return ""
 }
 
 // sharerWrote is whether another agent reading the very file t does has
@@ -210,18 +245,14 @@ func (l *Library) sharerWrote(t *Target, name string) bool {
 type theHub struct{}
 
 func (theHub) On() bool {
-	mu.Lock()
-	l, err := load()
-	mu.Unlock()
+	l, err := readSaved()
 	return err == nil && l.MCPHub
 }
 
 // hubServers are the servers the hub gives agent, by name: for "" (the
 // address any other app is given), every server in the library.
 func hubServers(agentID string) []*Server {
-	mu.Lock()
 	l, err := load()
-	mu.Unlock()
 	if err != nil || !l.MCPHub {
 		return nil
 	}
@@ -276,9 +307,7 @@ func (l *Library) givenTo(agentID string) (hub, direct []*Server) {
 // hubGiven are the servers the hub gives agentID (hubServers) and those
 // the agent is given directly beside it (givenTo).
 func hubGiven(agentID string) (hub, direct []*Server) {
-	mu.Lock()
 	l, err := load()
-	mu.Unlock()
 	if err != nil || !l.MCPHub {
 		return nil, nil
 	}
@@ -311,9 +340,18 @@ func hubAbouts(ss []*Server) []gateway.HubServer {
 
 // hereOnly is whether s acts as this computer's user beyond what its
 // tools' arguments say (gateway.HubServer's HereOnly): Magpie Browser and
-// another magpie's router (keepsSession), and magpie's image, memory and
-// sessions servers.
-func hereOnly(s *Server) bool { return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) }
+// another magpie's router (keepsSession), and magpie's image, memory,
+// sessions and settings servers.
+func hereOnly(s *Server) bool {
+	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s)
+}
+
+// isSettings is whether s is magpie's own settings server (`magpie mcp
+// settings`), which reads how this computer's magpie is set up and changes
+// it.
+func isSettings(s *Server) bool {
+	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "settings"
+}
 
 // isSessions is whether s is magpie's own sessions server (`magpie mcp
 // sessions`), which reads this computer's user's conversations.
@@ -373,7 +411,7 @@ func (theHub) Tools(ctx context.Context, agentID string) []gateway.HubTool {
 				if json.Unmarshal(t["name"], &name) != nil || name == "" || slices.Contains(s.DisabledTools, name) {
 					continue
 				}
-				lists[i] = append(lists[i], gateway.HubTool{Server: s.Name, Tool: name, Spec: t, Roots: wantsCaller(s)})
+				lists[i] = append(lists[i], gateway.HubTool{Server: s.Name, Tool: name, Spec: t, Roots: wantsCaller(s), Wait: s.callWait()})
 			}
 		}()
 	}
@@ -579,9 +617,17 @@ type backend struct {
 	// router: the server is another magpie's router, whose event stream
 	// says when its tools change (watch); watching, it is open now
 	router, watching bool
+	// listing is closed when the list being asked for now is in (tools):
+	// every other list waits for it, not asking the server again; gaveUp,
+	// it ended with its caller, not with the server's answer
+	listing chan struct{}
+	listErr error
+	gaveUp  bool
 }
 
 var errHubStopped = errors.New("magpie stopped it")
+
+var errRouterListing = errors.New("its tools are being listed")
 
 // connect is the connection to the server, made when there is none: a
 // command started, a URL initialized. A start goes on when ctx ends, for
@@ -722,36 +768,93 @@ func (b *backend) stop() {
 	}
 }
 
-// tools are the tools the server lists, every page of them.
+// tools are the tools the server lists, every page of them. One list is
+// asked for at a time, whoever wants it: a server that reaches this
+// router again (an older magpie's router, or a command such as
+// mcp-remote at this magpie's /mcp/magpie/hub, which can't say which
+// routers it came through) asked for its list while its own was being
+// asked for, and each list asked again, without end (JiasongShao on X).
+// Now that one waits for the list in hand, and ends with its caller, or
+// is given none at once when a router asks for a router's (an address
+// under /mcp/magpie/hub, which is how such a loop is met).
 func (b *backend) tools(ctx context.Context) ([]map[string]json.RawMessage, error) {
 	b.use()
 	defer b.done()
-	b.mu.Lock()
-	if b.listed && !b.unwatched() {
-		ts := b.list
-		b.mu.Unlock()
-		return ts, nil
-	}
-	b.mu.Unlock()
-	all, err := b.listAll(ctx)
-	if err != nil {
+	for {
 		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.router && b.list != nil {
-			// another magpie's router not answering now: its tools as
-			// last listed, for this list, and asked again next time
-			return b.list, nil
+		if b.listed && !b.unwatched() {
+			ts := b.list
+			b.mu.Unlock()
+			return ts, nil
 		}
-		return nil, err
+		if wait := b.listing; wait != nil {
+			if b.router && gateway.FromRouter(ctx) {
+				// a router asks for a router's list while one is being
+				// asked for: it may be that one's own, come round through
+				// an older magpie, which says only that a router asks.
+				// Given none, at once: held, it would wait for itself
+				// until its caller went; given the last list, each list
+				// would hold the one before and grow without end
+				b.mu.Unlock()
+				return nil, errRouterListing
+			}
+			if b.router && b.list != nil {
+				// another magpie's router being asked again: its last
+				// list meanwhile
+				ts := b.list
+				b.mu.Unlock()
+				return ts, nil
+			}
+			b.mu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			b.mu.Lock()
+			listed, ts, err, gaveUp := b.listed, b.list, b.listErr, b.gaveUp
+			b.mu.Unlock()
+			switch {
+			case listed:
+				return ts, nil
+			case gaveUp && ctx.Err() == nil:
+				// its caller went: asked again for this one
+				continue
+			case gaveUp:
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		done := make(chan struct{})
+		b.listing = done
+		b.mu.Unlock()
+		all, err := b.listAll(ctx)
+		b.mu.Lock()
+		b.listing, b.listErr, b.gaveUp = nil, err, err != nil && ctx.Err() != nil
+		close(done)
+		if err != nil {
+			defer b.mu.Unlock()
+			if b.router && b.list != nil {
+				// another magpie's router not answering now: its tools as
+				// last listed, for this list, and asked again next time
+				return b.list, nil
+			}
+			return nil, err
+		}
+		was, had := b.list, b.at
+		changed := had.IsZero() || !sameTools(was, all)
+		if changed {
+			// the Version changes before the list is given out: a reader
+			// that has the new list has its Version too (#8375)
+			hubGen.Add(1)
+		}
+		b.list, b.listed, b.at = all, true, time.Now()
+		b.mu.Unlock()
+		if changed {
+			gateway.HubChanged()
+		}
+		return all, nil
 	}
-	b.mu.Lock()
-	was, had := b.list, b.at
-	b.list, b.listed, b.at = all, true, time.Now()
-	b.mu.Unlock()
-	if had.IsZero() || !sameTools(was, all) {
-		hubListsChanged()
-	}
-	return all, nil
 }
 
 // listAll asks the server for its tools, every page of them.
@@ -802,10 +905,13 @@ func (b *backend) call(ctx context.Context, tool string, args json.RawMessage, m
 	if err != nil {
 		return nil, err
 	}
-	if note, progress := gateway.HubNoteOf(ctx); note != nil {
+	note, progress := gateway.HubNoteOf(ctx)
+	if ask := gateway.HubAskOf(ctx); note != nil || ask != nil {
 		// the agent is told what the server says of this call
-		// (mcp_hub_notes.go): asked for progress, under a token of its own
+		// (mcp_hub_notes.go): asked for progress, under a token of its
+		// own; and asked what the server asks during it
 		n := newCallNotes(note)
+		n.ctx, n.ask = ctx, ask
 		if progress {
 			if meta == nil {
 				meta = map[string]any{}
@@ -859,6 +965,8 @@ func healthErr(h ServerHealth) error {
 		s = "it starts a Chrome, and there is none where magpie runs: use Magpie Browser, or give it " + h.Detail + " for a Chrome it can reach"
 	case h.Why == "novar":
 		s = h.Detail + " isn't set where magpie runs"
+	case h.Why == "version":
+		s = "it speaks only MCP " + h.Detail + ", which magpie's router doesn't speak yet: make it direct in magpie's Library (magpie library mcp router <name> direct), so each agent connects to it itself"
 	default:
 		s = h.Detail
 	}
@@ -885,7 +993,10 @@ func dialHub(ctx context.Context, s *Server, changed func()) (hubConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := c.ask(ctx, "initialize", initParams())
+	m, err := c.ask(ctx, "initialize", hubInitParamsAt(mcpProtocol))
+	if v := versionAsked(m, mcpProtocol); err == nil && v != "" {
+		m, err = c.ask(ctx, "initialize", hubInitParamsAt(v))
+	}
 	if err == nil && m.Error != nil {
 		err = healthErr(*initError(m))
 	}
@@ -1025,18 +1136,9 @@ func (c *streamConn) read(b []byte, changed func()) {
 	id := bytes.TrimSpace(m.ID)
 	switch {
 	case m.Method != "" && len(id) > 0 && string(id) != "null":
-		reply := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id)}
-		if m.Method == "ping" {
-			reply["result"] = map[string]any{}
-		} else {
-			reply["error"] = map[string]any{"code": -32601, "message": "magpie's hub doesn't offer " + m.Method}
-		}
-		out, _ := json.Marshal(reply)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = c.send(ctx, out)
-		}()
+		// on a stream every reply shares, a question is the one call's
+		// waiting then
+		answerServer(&m, c.w.lone, c.send)
 	case m.Method == "notifications/tools/list_changed":
 		changed()
 	case m.Method == "notifications/progress":
@@ -1243,7 +1345,8 @@ func dialHTTP(ctx context.Context, s *Server) (*httpConn, error) {
 	if bad != nil {
 		return nil, healthErr(*bad)
 	}
-	if h := c.initialize(ctx, initializeReq()); h != nil {
+	c.hub = true
+	if h := c.initialize(ctx, c.initializeAt(1, mcpProtocol)); h != nil {
 		return nil, healthErr(*h)
 	}
 	hc := &httpConn{c: c}
@@ -1285,7 +1388,7 @@ func (h *httpConn) ask(ctx context.Context, method string, params any) (*rpcMsg,
 			h.c.mu.Unlock()
 			var again *ServerHealth
 			if same {
-				again = h.c.initialize(ctx, initializeReq())
+				again = h.c.initialize(ctx, h.c.initializeAt(1, mcpProtocol))
 			}
 			h.reopen.Unlock()
 			if again != nil {

@@ -2150,7 +2150,7 @@ func requestRefused(data string) (int, json.RawMessage) {
 // to the hold that decides whether to ask again, not as magpie's api_error
 // (magpie-releases#18). Without Said it is left as it was.
 func saidError(failed map[string]any, said json.RawMessage) {
-	e := gjson.GetBytes(said, "error")
+	e := topGet(said, "error")
 	for _, k := range []string{"type", "code", "param"} {
 		if v := e.Get(k); v.Type == gjson.String && v.String() != "" {
 			failed[k] = v.String()
@@ -2224,7 +2224,7 @@ func callTo(item map[string]any, name string, named map[string]nsTool) map[strin
 		// Codex runs its tool search itself, from the item it knows it by
 		args, _ := item["arguments"].(string)
 		delete(item, "name")
-		item["type"], item["execution"], item["arguments"] = "tool_search_call", "client", parseArgs(args)
+		item["type"], item["execution"], item["arguments"] = "tool_search_call", "client", searchCallArgs(args)
 	} else if q.Custom {
 		// a custom tool's call carries its free-form input, not arguments
 		args, _ := item["arguments"].(string)

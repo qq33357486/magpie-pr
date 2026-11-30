@@ -196,11 +196,10 @@ func codexNoAccount() bool {
 var others = []*Agent{
 	{ID: "magpie", Name: "magpie", Icon: "magpie", UA: []string{"magpie"}},
 	{ID: "curl", Name: "curl", Icon: "curl", UA: []string{"curl"}},
-	// PI-Desktop (vastsa/PI-Desktop) runs Pi's own library, which says
-	// "pi (…)"; given a User-Agent of its own in its provider's settings
-	// ("pi-desktop/0.1.0"), it is told apart from Pi by that name, which
-	// Pi's "pi-" would take otherwise (#1966, dgmico)
-	{ID: "pi-desktop", Name: "PI-Desktop", Icon: "pi", UA: []string{"pi-desktop"}},
+	// LobeHub reaches the gateway as a provider it was pointed at, with no
+	// config magpie sets up. Its User-Agent names it, `lobehub/<version>`;
+	// drawn with its logo on the Routing and Usage pages.
+	{ID: "lobehub", Name: "LobeHub", Icon: "lobehub-color", UA: []string{"lobehub"}},
 	// FlowDown (wiki.qaq.flow) and Bob (com.hezongyidev.Bob) set no
 	// User-Agent of their own: FlowDown's sources have none, and Bob's
 	// requests go out through the system's networking, which names the
@@ -220,6 +219,11 @@ var others = []*Agent{
 	// its own ("kimi-code-desktop/…", jiabubu on Discord). Its icon is the
 	// app's own, from KimiCode-1.2.1-win-x64.exe's build/icon.ico.
 	{ID: "kimi-code-desktop", Name: "Kimi Code Desktop", Icon: "kimi-code-desktop", UA: []string{"kimi-code-desktop"}},
+	// Kettu (kettu.sh) runs the user's own `codex app-server` with its name
+	// as clientInfo, which Codex makes its originator and User-Agent
+	// ("Kettu/0.169.0 (...)"), so its Codex turns are Kettu's and were drawn
+	// as the cube. Its icon is the app's own build/icon.png, inside an SVG.
+	{ID: "kettu", Name: "Kettu", Icon: "kettu-color", UA: []string{"kettu"}},
 	// Raft (slock's raft-computer) runs Pi in each of its agents' folders;
 	// Sessions lists those as Raft's (internal/sessions/raft.go), while
 	// their requests say "pi (…)" and are Pi's
@@ -370,6 +374,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		kimi(home),
 		qwen(home),
 		muse(cfg),
+		oi(cfg),
 		empryo(home),
 		nanobot(home),
 		miniq(home),
@@ -401,10 +406,12 @@ func onMachineAll(home, cfg string) []*Agent {
 		obsidian(home, cfg),
 		tuanjieCowork(home),
 		newMax(home),
+		piDesktop(home),
 		liveAgent(home),
 		raycast(home),
 		kiroCrew(home),
 		t3code(home),
+		orca(home, cfg),
 		openMausBot(home),
 		avibe(home),
 		kun(home),
@@ -724,8 +731,9 @@ func magpieProviderJSONAt(shape, catalog, gw string) any {
 			}
 			// without it OpenCode doesn't know when to compact, and a
 			// group's context (magpie group set … context=) never reaches
-			// it; an output of 0 is OpenCode's own default
-			if m.Context > 0 {
+			// it; keep a known output even with no known window. OpenCode 1
+			// requires both sizes, with 0 its own unknown-window default.
+			if m.Context > 0 || m.Output > 0 {
 				e["limit"] = openCodeLimit(m)
 			}
 			if openCodeReasons(m) {
@@ -1040,6 +1048,13 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	if m.Price != nil {
 		e["cost"] = map[string]any{"input": m.Price.Input, "output": m.Price.Output, "cacheRead": m.Price.CacheRead, "cacheWrite": m.Price.CacheWrite}
 	}
+	// agy-cli keeps a live ACP/MCP turn: Pi's stateless warm replay can
+	// abandon it while its tools are running (#7164, iamhucong). The plugin's
+	// identity survives a renamed provider, and any such group member can
+	// receive the replay, whatever API Pi asks on.
+	if piStatefulRoute(m.ID) {
+		return e
+	}
 	if c := piPromptCache(api, m.ID); c != nil {
 		e["promptCache"] = c
 	} else if native && (api == nil || api == "openai-completions") {
@@ -1056,6 +1071,16 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		}
 	}
 	return e
+}
+
+// piStatefulRoute is a model, or a group with a member, served by agy-cli,
+// whose turns hold a live session that a warm replay can abandon.
+func piStatefulRoute(id string) bool {
+	if provider.IsGroupRef(id) {
+		return provider.GroupHasPlugin(id, agyCLI)
+	}
+	p, _, ok := provider.Resolve(id)
+	return ok && p.PluginProvider() == agyCLI
 }
 
 // piPromptCache is how long, in seconds, the vendor keeps a model's prompt
@@ -1274,7 +1299,7 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			break
 		}
 	}
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	// the file as the agent reads it: in OpenCode 2's words for an
 	// OpenCode 2, asked each time, as an update may have come since
 	file := func() ocFile { return openCodeFileAt(at, path, id, block) }
@@ -1341,10 +1366,15 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			},
 		})
 	}
+	var readDirs []string
+	if id == "opencode" {
+		readDirs = []string{"browser"}
+	}
 	return &Agent{
 		ID: id, Name: name, Icon: icon, Aliases: aliases, Spelled: openCodeSpelled(path, at.v1),
 		UA:  ua,
 		Bin: bin, Dir: dir, Path: path,
+		readDirs: readDirs,
 		Check: func() string {
 			if !usesMagpie(get("model"), file().small()) {
 				return ""
@@ -1395,7 +1425,7 @@ func openCodeRefAt(at place, path, id, v string) (string, error) {
 		return openCodeJoin(own+"/"+ref, variant), nil
 	}
 	v = openCodeJoin(v, variant)
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	return v, openCodeFileAt(at, path, id, block).sync(true)
 }
 
@@ -1725,6 +1755,18 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	if id == "pi" {
 		telemetry = piTelemetry(at, path)
 	}
+	// pi-subagents' model, Pi's only (pi_subagents.go): on one of magpie's,
+	// providers.magpie stays while the main model leaves it
+	subOnMagpie := func() bool {
+		if id != "pi" {
+			return false
+		}
+		v, _ := get(piSubagentKey)
+		return piOnMagpie(v)
+	}
+	options := func(cur string) []Option {
+		return withVia(ownOptionsFrom(piRegistry(id), auth, cur), id, magpieID+"/")
+	}
 	a := &Agent{
 		Telemetry: telemetry,
 		ID:        id, Name: name, Icon: id, Bin: id, Dir: dir, Path: path, Spelled: prefixed,
@@ -1776,8 +1818,12 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 						if err := edit.DelJSON(path, "defaultProvider", "defaultModel"); err != nil {
 							return err
 						}
-						if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
-							return err
+						// the subagents still on one of magpie's keep its
+						// provider (pi_subagents.go)
+						if !subOnMagpie() {
+							if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
+								return err
+							}
 						}
 						if err := extension(); err != nil {
 							return err
@@ -1801,9 +1847,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					// a model outside the user's Ctrl+P list would never start
 					return piScopeWith(path, v)
 				},
-				Options: func(cur map[string]string) []Option {
-					return withVia(ownOptionsFrom(piRegistry(id), auth, cur["model"]), id, magpieID+"/")
-				},
+				Options: func(cur map[string]string) []Option { return options(cur["model"]) },
 			},
 			{
 				// Pi's startup thinking level, the same list its /thinking offers;
@@ -1845,8 +1889,31 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			},
 		},
 	}
-	// the protocol it asks magpie's models on (pi_protocol.go)
 	if id == "pi" {
+		// the model pi-subagents runs subagents on (pi_subagents.go): one of
+		// magpie's needs providers.magpie, as the main model's does, which
+		// goes again with the last of them
+		writeSub := func() error {
+			if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has && !viaExt() {
+				if p, _ := get("defaultProvider"); p != magpieID {
+					before.take()
+				}
+			}
+			return writeMagpie()
+		}
+		dropSub := func() error {
+			if p, _ := get("defaultProvider"); p == magpieID {
+				return nil
+			}
+			if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
+				return err
+			}
+			return extension()
+		}
+		a.Fields = append(a.Fields, piSubagentField(at, id, dir, path, writeSub, dropSub, options))
+		// and the level it runs them at, whatever model they are on
+		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, path))
+		// the protocol it asks magpie's models on (pi_protocol.go)
 		a.Fields = append(a.Fields, piProtocolField(at, modelsPath, writeMagpie, viaExt))
 	}
 	return a

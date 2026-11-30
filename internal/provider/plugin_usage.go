@@ -70,13 +70,93 @@ func pluginCard(pp plugin.Provider) (string, string) {
 	return name, PluginIcon(pp)
 }
 
-// pluginUsageLogins are the accounts of pp whose allowance can be asked.
+// pluginUsageLogins are the accounts of pp whose allowance can be asked:
+// none of an Antigravity provider's (usageWithheld).
 func pluginUsageLogins(pp plugin.Provider) []Login {
+	if usageWithheld[pp.ID] {
+		return nil
+	}
+	return pluginAskableLogins(pp)
+}
+
+// pluginAskableLogins are pp's accounts its plugin tells the allowance of.
+func pluginAskableLogins(pp plugin.Provider) []Login {
 	if !pp.Usage || !pp.SignedIn || movingNow(pp.ID) {
 		return nil
 	}
 	return pluginLoginList(pp)
 }
+
+// usageWithheld are the plugin providers whose allowance magpie doesn't
+// ask for: Antigravity's (agy-cli, agy-tui, and the withdrawn Antigravity
+// plugin). Reading it is agy's /usage per account, about a dozen calls to
+// Google, asked again every few minutes, and in agy-cli's case through
+// `agy -p`, the one way of running agy that Google can tell apart from its
+// own TUI; developers said it puts the account at risk (xuanwo on X). T3
+// Code, which runs agy as agy-cli does (agy acp), asks Google nothing of
+// its own either. No card, account row, routing or warm-up reads it; only
+// "Switch agy's account automatically", which the user turns on, reads the
+// account agy is on (agySwitchReading).
+var usageWithheld = map[string]bool{agyCLIID: true, "agy-tui": true, "antigravity": true}
+
+// UsageWithheld says magpie asks plugin provider id for no account's
+// usage (usageWithheld), so the editor says so in place of a reading.
+func UsageWithheld(id string) bool { return usageWithheld[id] }
+
+// UsageWithheldCard is the name a usageWithheld provider's usage card had,
+// by the card's provider id (PluginID): the menu bar keeps a card ticked
+// before magpie stopped reading it, and says why it has no figure
+// (plugins#1761) rather than leaving it out without a word.
+func UsageWithheldCard(cardProvider string) (string, bool) {
+	for _, pp := range plugin.Cached() {
+		if usageWithheld[pp.ID] && PluginID(pp.ID) == cardProvider {
+			name, _ := pluginCard(pp)
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// UsageUnread is why `magpie accounts` shows no allowance for agent's
+// accounts, "" when magpie reads it: an Antigravity provider's is
+// withheld (usageWithheld), and the retired Antigravity built-in's
+// accounts, with no plugin of their own, serve nothing and are read by
+// nothing. Without it a row's "windows": [] read as a reading that
+// failed, and Switch by itself as one that could never fire (#1762).
+func UsageUnread(agent string) string {
+	if pp, ok := pluginOfAgent(agent); ok {
+		if !usageWithheld[pp.ID] {
+			return ""
+		}
+		why := "usage not read: asking Google for it every few minutes puts the account at risk"
+		if pp.ID == agyCLIID && agyAutoSwitching() {
+			why += "; Switch by itself reads the account agy is on, and app.log says why it didn't switch"
+		}
+		return why
+	}
+	if agent == "antigravity" && BuiltinRetired(agent) {
+		return "retired: these sign-ins serve nothing and aren't read; agy's accounts are agy-cli's (magpie accounts agy-cli)"
+	}
+	return ""
+}
+
+// agySwitchReadKey marks a context as Switch automatically's own reading
+// of agy-cli's accounts (nextAgyLogin): the one read usageWithheld lets by.
+type agySwitchReadKey struct{}
+
+// agySwitchReading is ctx as Switch automatically's reading.
+func agySwitchReading(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agySwitchReadKey{}, true)
+}
+
+// isAgySwitchReading says ctx is agySwitchReading's.
+func isAgySwitchReading(ctx context.Context) bool {
+	on, _ := ctx.Value(agySwitchReadKey{}).(bool)
+	return on
+}
+
+// errUsageWithheld is a usageWithheld provider's reading asked for anyway.
+const errUsageWithheld = "magpie doesn't read this provider's usage"
 
 // signInGone is a plugin's usage saying the account's sign-in is gone.
 var signInGone = lazyre.New(`(?i)sign-in has (expired|lapsed)|sign in again`)
@@ -89,6 +169,10 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 	q := SubscriptionQuota{Provider: PluginID(pp.ID), Name: name, Icon: icon, Plan: l.Plan, User: l.User, Windows: []QuotaWindow{}}
 	if !ok {
 		q.Error = "no such plugin provider"
+		return q
+	}
+	if usageWithheld[pp.ID] && !isAgySwitchReading(ctx) {
+		q.Error = errUsageWithheld
 		return q
 	}
 	key := ""
@@ -125,6 +209,9 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		notePluginLapseSince(pp, key, http.StatusOK, began)
 	}
 	keepPluginPlan(pp, key, u.Plan)
+	if len(u.Actions) > 0 && u.User != "" {
+		notePluginCardKey(PluginID(pp.ID), u.User, key)
+	}
 	// a wallet's spend counted, for a cap to hold it (#5770)
 	q = namedModelWindows(quotaOfPlugin(q, u), pp.Models)
 	q = scopePluginWindows(pp.ID, q)
@@ -194,6 +281,7 @@ func quotaOfPlugin(q SubscriptionQuota, u plugin.Usage) SubscriptionQuota {
 	if t, err := time.Parse(time.RFC3339, u.Until); err == nil {
 		q.Until = &t
 	}
+	q.Actions = u.Actions
 	if r := u.Resets; r != nil {
 		q.Resets = &ResetCredits{Count: r.Count, ByWindow: r.ByWindow, FiveHour: r.FiveHour, Weekly: r.Weekly, Team: r.Team}
 		if t, err := time.Parse(time.RFC3339, r.Until); err == nil {
@@ -256,6 +344,7 @@ func quotaOfPlugin(q SubscriptionQuota, u plugin.Usage) SubscriptionQuota {
 		if t, err := time.Parse(time.RFC3339, x.RunsOutAt); err == nil {
 			w.RunsOutAt, w.RunsOut = &t, x.RunsOut
 		}
+		w.Outlasts = max(0, x.Outlasts)
 		w.matches, w.models, w.notModels = windowMatches(x.Models, x.NotModels)
 		q.Windows = append(q.Windows, w)
 	}

@@ -222,17 +222,17 @@ func withReplyCap(proto provider.Protocol, body []byte, limit int) ([]byte, bool
 	var key string
 	switch proto {
 	case provider.Chat:
-		if gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "max_completion_tokens").Exists() {
+		if topGet(body, "max_tokens").Exists() || topGet(body, "max_completion_tokens").Exists() {
 			return nil, false
 		}
 		key = "max_tokens"
 	case provider.Responses:
-		if gjson.GetBytes(body, "max_output_tokens").Exists() {
+		if topGet(body, "max_output_tokens").Exists() {
 			return nil, false
 		}
 		key = "max_output_tokens"
 	case provider.Gemini:
-		gc := gjson.GetBytes(body, "generationConfig")
+		gc := topGet(body, "generationConfig")
 		if gc.Get("maxOutputTokens").Exists() {
 			return nil, false
 		}
@@ -257,13 +257,13 @@ func withReplyCap(proto provider.Protocol, body []byte, limit int) ([]byte, bool
 func namesOutput(proto provider.Protocol, body []byte) bool {
 	switch proto {
 	case provider.Chat:
-		return gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "max_completion_tokens").Exists()
+		return topGet(body, "max_tokens").Exists() || topGet(body, "max_completion_tokens").Exists()
 	case provider.Responses:
-		return gjson.GetBytes(body, "max_output_tokens").Exists()
+		return topGet(body, "max_output_tokens").Exists()
 	case provider.Anthropic:
-		return gjson.GetBytes(body, "max_tokens").Exists()
+		return topGet(body, "max_tokens").Exists()
 	case provider.Gemini:
-		return gjson.GetBytes(body, "generationConfig.maxOutputTokens").Exists()
+		return topGet(body, "generationConfig").Get("maxOutputTokens").Exists()
 	}
 	return true
 }
@@ -352,7 +352,9 @@ func outputFillRefused(model string) string { return "filled-output:" + model }
 // response can generate, including thought tokens", aistudio.google.com/
 // docs/thinking). Nowledge Mem's max_tokens of 8192 to Gemini 4 Hydrogen
 // at AI Studio was spent on reasoning alone, every reply a 502 with no
-// answer (fwxkogaia on X).
+// answer (fwxkogaia on X). GitHub Copilot's Gemini models have the same
+// default and count thoughts in max_tokens on both its public and
+// enterprise endpoints.
 func thinksByDefault(p provider.Provider, model string) bool {
 	if strings.HasSuffix(p.VendorHost(), "tencentmaas.com") && strings.Contains(strings.ToLower(model), "deepseek") {
 		return true
@@ -362,18 +364,23 @@ func thinksByDefault(p provider.Provider, model string) bool {
 
 // googleGemini is whether p serves model as Google serves it: one of
 // Google's hosts (AI Studio's OpenAI-compatible and Gemini APIs, Vertex
-// AI's, Code Assist's), Vertex AI, or a Google sign-in. OpenRouter's Gemini
-// isn't: it holds a request's whole max_tokens against the balance ("can
-// only afford"), so a raised limit would turn a small balance away. Nor
-// is a relay, a proxy on this computer or the LAN included (which
-// geminiCompat reads as AI Studio's for the request's shape): it may hold
-// or cap the limit too, and its void is asked again for room (voidRoom).
+// AI's, Code Assist's), Vertex AI, a Google sign-in, or a Copilot account.
+// OpenRouter's Gemini isn't: it holds a request's whole max_tokens against
+// the balance ("can only afford"), so a raised limit would turn a small
+// balance away. Nor is a relay, a proxy on this computer or the LAN
+// included (which geminiCompat reads as AI Studio's for the request's
+// shape): it may hold or cap the limit too, and its void is asked again for
+// room (voidRoom).
 func googleGemini(p provider.Provider, model string) bool {
 	if !strings.Contains(strings.ToLower(model), "gemini") {
 		return false
 	}
+	if p.Account != nil && p.Account.Agent == "copilot" {
+		return true
+	}
 	h := strings.ToLower(p.VendorHost())
 	return h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com") ||
+		h == "githubcopilot.com" || strings.HasSuffix(h, ".githubcopilot.com") ||
 		p.IsVertex() || googleAccount(p) || googlePlugin(p)
 }
 
@@ -404,9 +411,9 @@ func namesReasoning(proto provider.Protocol, body []byte) bool {
 		}
 		return false
 	case provider.Responses:
-		return gjson.GetBytes(body, "reasoning").Exists()
+		return topGet(body, "reasoning").Exists()
 	case provider.Anthropic:
-		return gjson.GetBytes(body, "thinking").Exists() || gjson.GetBytes(body, "output_config.effort").Exists()
+		return topGet(body, "thinking").Exists() || topGet(body, "output_config").Get("effort").Exists()
 	}
 	return true
 }

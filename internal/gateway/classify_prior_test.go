@@ -10,8 +10,10 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-// What the classifier must never be told of the turn before: the system
-// prompt, thinking, a tool call's arguments and a tool's result.
+// What the turn before's two texts (turnBefore) never carry: the system
+// prompt, thinking, a tool call's arguments and a tool's result. The last
+// two reach the classifier only as priorTools' cut pairs, never these
+// texts; the first two never reach it at all.
 var priorSecrets = []string{"SYSPROMPT_sk-live-9f8e7d", "THINK_sk-live-6c5b4a", "ARGS_sk-live-3a2b1c", "RESULT_sk-live-0z9y8x"}
 
 // One conversation in each API: the user asked, the assistant thought and
@@ -266,5 +268,41 @@ func TestJevIsToldTheTurnMaskedWhenTheGroupGoesUnmasked(t *testing.T) {
 	}
 	if u, _ := st["previous_user_message"].(string); !strings.Contains(u, "why the parser crashes") {
 		t.Fatalf("state %v", st)
+	}
+}
+
+// The latest tool calls and what they gave back are told to Jev masked
+// too, when the group's members go unmasked: a command's output is the
+// agent's, as the message is.
+func TestJevIsToldTheToolResultsMaskedWhenTheGroupGoesUnmasked(t *testing.T) {
+	s, _, _, j := jevved(t, "", provider.Rule{Use: "b/big", Intent: "debugging"})
+	if err := settings.Save(settings.Settings{Redact: true, RedactPersonal: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a/small", "b/big"} {
+		p, _, ok := provider.Resolve(id)
+		if !ok {
+			t.Fatalf("no %s", id)
+		}
+		p.Unredacted = true
+		if err := provider.Save(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `{"model":"group/r","messages":[
+		{"role":"user","content":"make the parser tests pass"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"c0","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"go test ./...\"}"}}]},
+		{"role":"tool","tool_call_id":"c0","content":"--- FAIL: TestParse\nmail moon.shard@proton.me the log\nFAIL"},
+		{"role":"assistant","content":"The parser test fails."},
+		{"role":"user","content":"fix it"}]}`
+	postOK(t, s, "s1", body)
+	turns := j.turns()
+	st := turns[len(turns)-1]["state"].(map[string]any)
+	tools, _ := st["recent_tool_results"].(string)
+	if !strings.Contains(tools, "--- FAIL: TestParse") {
+		t.Fatalf("state %v", st)
+	}
+	if strings.Contains(tools, "@proton.me") {
+		t.Fatalf("recent_tool_results went to Jev unmasked: %q", tools)
 	}
 }

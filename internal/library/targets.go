@@ -69,10 +69,15 @@ type Target struct {
 	// version here; the others that always do are in readsShared
 	SharedToo bool
 	// Profile says the instructions file is the user's profile to the
-	// agent, not instructions alone (Alma's USER.md): magpie adds its part
-	// after the user's, but never moves the user's own lines out of it
+	// agent, not instructions alone (Alma's USER.md, Hermes's SOUL.md):
+	// magpie adds its part after the user's, but never moves their lines out
 	// (ImportInstructions), as the agent reads who its owner is there.
 	Profile bool
+	// Identity says the agent reads the file in place of an identity of
+	// its own whenever it holds any text, and writes that identity into it
+	// only while it is missing (Hermes's SOUL.md): magpie's part goes only
+	// after text that is there already, never into a file of its own
+	Identity bool
 	// Unreached, for an agent in a WSL distro, is why its folder there
 	// can't be opened (agent.WSLOpen): a link the distro couldn't
 	// resolve. Nothing is written to it; each sync says so.
@@ -148,10 +153,16 @@ func targetOf(a *agent.Agent) *Target {
 	}
 	h := home()
 	t := &Target{Agent: a}
+	if strings.HasPrefix(a.ID, "omp#") {
+		setOmpTarget(t, a)
+		return t
+	}
 	if strings.HasPrefix(a.ID, "hermes#") {
 		// another Hermes profile (agent.hermesProfileAgents) is a Hermes
 		// home of its own: its config.yaml holds its mcp_servers, and its
-		// skills folder is beside it
+		// skills folder and identity file are beside it
+		t.Instructions = filepath.Join(a.Dir, "SOUL.md")
+		t.Profile, t.Identity = true, true
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtHermes}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		return t
@@ -278,13 +289,7 @@ func targetOf(a *agent.Agent) *Target {
 		t.Skills = filepath.Join(d, "skills")
 	case "omp":
 		// ~/.omp/agent, or where omp's variables move it (agent.ompDir)
-		d := a.Dir
-		t.Instructions = filepath.Join(d, "AGENTS.md")
-		// omp reads mcpServers from its agent folder's mcp.json
-		// (discovery/builtin.ts), type choosing the transport
-		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtOmp}
-		t.Skills = filepath.Join(d, "skills")
-		t.SharedToo = since(ompVersion(a), ompSharedSince)
+		setOmpTarget(t, a)
 	case "omo":
 		// OmO's engine (senpi, a fork of Pi) reads its agent folder's
 		// AGENTS.md, skills and mcp.json — mcpServers in the shape Pi 0.99's
@@ -296,7 +301,7 @@ func targetOf(a *agent.Agent) *Target {
 		d := a.Dir
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
-		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative, Call: &omoCallKey}
 		t.Skills = filepath.Join(d, "skills")
 	case "mu":
 		// mu is Pi 1.4.0 (packages/coding-agent, qybaihe/mu b71cd18) on
@@ -473,7 +478,12 @@ func targetOf(a *agent.Agent) *Target {
 	case "hermes":
 		// Hermes Agent reads mcp_servers from $HERMES_HOME/config.yaml, the
 		// file magpie sets its model in too (tools/mcp_tool.py), and skills
-		// from $HERMES_HOME/skills
+		// from $HERMES_HOME/skills. Its identity slot reads SOUL.md there,
+		// in place of its built-in identity (agent/prompt_builder.py,
+		// load_soul_md), which it seeds into a missing SOUL.md on its first
+		// run (hermes_cli/config.py, _ensure_default_soul_md; #7551)
+		t.Instructions = filepath.Join(a.Dir, "SOUL.md")
+		t.Profile, t.Identity = true, true
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtHermes}
 		t.Skills = filepath.Join(a.Dir, "skills")
 	case "minimax-code":
@@ -565,7 +575,7 @@ func targetOf(a *agent.Agent) *Target {
 		// names, or its URL's origin) is listed as needing approval until it
 		// is switched on in WorkBuddy, which magpie leaves to the user
 		// (#1266). Its skills are in skills/ there.
-		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtClaude}
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtClaude, NoCallKey: true}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		// Its instructions are the Custom Instructions of its
 		// Personalization settings: personalization.customPrompt in
@@ -584,7 +594,7 @@ func targetOf(a *agent.Agent) *Target {
 		// 2.162.0); mcpServers as Claude Code's, and no approval for a
 		// user's server (isAllowed asks only of a project's). Its skills
 		// are in skills/ in its folder (getHomeSkillsDir) (#1266).
-		t.MCP = &mcpFile{Path: codebuddyMCP(a.Dir), Format: fmtClaude}
+		t.MCP = &mcpFile{Path: codebuddyMCP(a.Dir), Format: fmtClaude, NoCallKey: true}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		// Its user-wide instructions are CODEBUDDY.md in its folder, else
 		// CODEBUDDY.mdc there (MemoryLoader.loadUserMemories, 2.164.0)
@@ -657,7 +667,7 @@ func targetOf(a *agent.Agent) *Target {
 		// from mcp.json in its folder (`atomcode mcp add --global`, the same
 		// mcpServers as omp's) and its skills from skills/ there
 		t.Instructions = filepath.Join(a.Dir, "ATOMCODE.md")
-		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtOmp}
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtOmp, Call: &atomCallKey}
 		t.Skills = filepath.Join(a.Dir, "skills")
 	case "qwen":
 		// Qwen Code reads QWEN.md (and AGENTS.md) in its global folder,
@@ -666,8 +676,17 @@ func targetOf(a *agent.Agent) *Target {
 		// writes itself (getGlobalQwenDir in packages/core/src/config/
 		// storage.ts, getMemoryFilePaths in memory/memoryDiscovery.ts,
 		// getCurrentMemoryFilename in utils/memory-constants.ts,
-		// QwenLM/qwen-code c5098a27)
+		// QwenLM/qwen-code c5098a27). Its MCP servers are mcpServers in
+		// the same folder's settings.json (fmtQwen), and its skills are
+		// skills/ there in every version (getSkillsBaseDirs in packages/
+		// core/src/skills/skill-manager.ts, 0011d3aa; createUserResourcePaths
+		// in packages/resource/src/resource/paths/resourcePaths.ts,
+		// v1.0.0-preview.2). 0.29 reads ~/.agents/skills too, 1.0 only once
+		// a setting turns it on, so it isn't one of readsShared. Andykpa's
+		// qwen-mcp plugin (magpie-community/plugins#1686) found both missing
 		t.Instructions = filepath.Join(a.Dir, contextFile(a.Path, "QWEN.md"))
+		t.MCP = &mcpFile{Path: a.Path, Format: fmtQwen}
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "reasonix":
 		// Reasonix reads every one there is of REASONIX.md, AGENTS.md and
 		// CLAUDE.md in its state folder; REASONIX.md is its own
@@ -683,6 +702,18 @@ func targetOf(a *agent.Agent) *Target {
 		// ProjectSettingsContent.context_servers, zed-industries/zed
 		// 2c99f547; lc on Discord)
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtZed}
+	case "oi":
+		// oi reads AGENTS.md in its config folder ($XDG_CONFIG_HOME/oi,
+		// else ~/.config/oi: agent.oi's Dir) before the workspace's
+		// (src/agent.zig), skills from ~/.agents/skills and its folder's
+		// skills, a later one of the same name over an earlier
+		// (src/skills.zig), and its servers from mcp.json there (oi.go;
+		// egoist/oi 83bb6e91, docs/prompts.md, docs/mcp.md)
+		d := a.Dir
+		t.Instructions = filepath.Join(d, "AGENTS.md")
+		p := filepath.Join(d, "mcp.json")
+		t.MCP = &mcpFile{Path: p, Format: fmtOi, Key: oiMCPKey(p)}
+		t.Skills = filepath.Join(d, "skills")
 	case "kiro-cli":
 		// Kiro CLI — and the Kiro IDE, which reads the same files — finds
 		// its global skills in ~/.kiro/skills, its user-wide MCP servers
@@ -717,6 +748,23 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, liveAgentMCP), Format: fmtLiveAgent}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		t.Copy = true
+	case "pi-desktop":
+		// PI-Desktop's host reads its user-wide MCP servers, a file each,
+		// from servers and its skills from skills in $PI_DESKTOP_AGENTS_DIR,
+		// else ~/.agents, and puts ~/.pi/agent/AGENTS.md before a
+		// project's instructions in every session, that file alone
+		// (pidesktop.go). That is Pi's own file, shared with the pi target
+		// (instrOwner writes it once); while it isn't there and Pi reads a
+		// CLAUDE.md of the user's there, an AGENTS.md of magpie's would
+		// take its place in Pi, so PI-Desktop gets none.
+		if d, err := piDesktopAgentsDir(h); err == nil {
+			t.MCP = &mcpFile{Path: filepath.Join(d, "servers"), Format: fmtPIDesktop}
+			t.Skills = filepath.Join(d, "skills")
+		}
+		pd := filepath.Join(h, ".pi", "agent")
+		if own := firstThere(pd, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"); filepath.Base(own) == "AGENTS.md" || filepath.Clean(agent.PiDir(h)) != pd {
+			t.Instructions = filepath.Join(pd, "AGENTS.md")
+		}
 	case "openclaw":
 		// OpenClaw keeps its MCP servers under mcp.servers in the
 		// openclaw.json magpie sets its model in (agent.openClawPaths),
@@ -726,11 +774,13 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtOpenClaw}
 	case "claude-desktop":
 		// Claude Desktop reads only commands from its file: a remote server
-		// is added in its own Connectors settings. In its 3p mode (magpie's
-		// gateway, or any other) it reads the file in Claude-3p instead, so
-		// where that folder is the servers go into both: each mode finds
-		// them, a switch between the two leaves nothing behind in either
-		t.MCP = &mcpFile{Path: filepath.Join(filepath.Dir(a.Path), "claude_desktop_config.json"), Format: fmtDesktop}
+		// is added in its own Connectors settings, or, on magpie's gateway,
+		// goes into magpie's profile (desktop_managed.go). In its 3p mode
+		// (magpie's gateway, or any other) it reads the file in Claude-3p
+		// instead, so where that folder is the servers go into both: each
+		// mode finds them, a switch between the two leaves nothing behind
+		// in either
+		t.MCP = &mcpFile{Path: filepath.Join(filepath.Dir(a.Path), "claude_desktop_config.json"), Format: fmtDesktop, Managed: agent.DesktopProfiles(h, false)}
 		for _, p := range agent.DesktopConfigs3p(h) {
 			if p != t.MCP.Path && isDir(filepath.Dir(p)) {
 				t.MCP.Also = append(t.MCP.Also, p)
@@ -744,7 +794,7 @@ func targetOf(a *agent.Agent) *Target {
 		// Claude Magpie, the isolated Desktop: its servers in the one file
 		// it reads, its Cowork skills in its own skills-plugin, neither
 		// the user's own Desktop's (xMopf7RF on X)
-		t.MCP = &mcpFile{Path: a.Path, Format: fmtDesktop}
+		t.MCP = &mcpFile{Path: a.Path, Format: fmtDesktop, Managed: agent.DesktopProfiles(h, true)}
 		if t.Desktop = desktopSkillRootsIn([]string{a.Dir}); len(t.Desktop) > 0 {
 			t.Skills = filepath.Join(t.Desktop[0], "skills")
 		}
@@ -755,6 +805,16 @@ func targetOf(a *agent.Agent) *Target {
 		return nil
 	}
 	return t
+}
+
+func setOmpTarget(t *Target, a *agent.Agent) {
+	d := a.Dir
+	t.Instructions = filepath.Join(d, "AGENTS.md")
+	// omp reads mcpServers from its agent folder's mcp.json
+	// (discovery/builtin.ts), type choosing the transport
+	t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtOmp}
+	t.Skills = filepath.Join(d, "skills")
+	t.SharedToo = since(ompVersionFor(a), ompSharedSince)
 }
 
 // firstThere is the first of names in dir that is there, as an agent that
@@ -897,7 +957,7 @@ func wslTargetOf(a *agent.Agent) *Target {
 		d := j(h, ".omo", "agent")
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
-		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative, Call: &omoCallKey}
 		t.Skills = filepath.Join(d, "skills")
 	case "mu":
 		d := j(h, ".mu", "agent")
@@ -930,7 +990,7 @@ func wslTargetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(filepath.Dir(a.Path), "cline_mcp_settings.json"), Format: fmtCline}
 		t.Skills = filepath.Join(a.Dir, "skills")
 	case "codebuddy":
-		t.MCP = &mcpFile{Path: codebuddyMCPIn(a.Dir, h), Format: fmtClaude}
+		t.MCP = &mcpFile{Path: codebuddyMCPIn(a.Dir, h), Format: fmtClaude, NoCallKey: true}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		t.Instructions = firstThere(a.Dir, "CODEBUDDY.md", "CODEBUDDY.mdc")
 	case "kimi":
@@ -1011,12 +1071,22 @@ var ownFolder = map[string]bool{
 // keeps everything in its own folder; nil for any other.
 func wslOwnFolder(a *agent.Agent) *Target {
 	id, at, _ := strings.Cut(a.ID, "@")
-	if !ownFolder[id] {
+	base, _, _ := strings.Cut(id, "#")
+	if !ownFolder[base] {
 		return nil
 	}
 	local := *a
 	local.ID, local.WSL = id, ""
-	t := targetOf(&local)
+	var t *Target
+	if strings.HasPrefix(id, "omp#") {
+		// The profile's version is the distro's probed omp, not this
+		// computer's PATH. Keep the WSL agent while making its own-folder
+		// target so ompVersionFor reads that version.
+		t = &Target{Agent: a}
+		setOmpTarget(t, a)
+	} else {
+		t = targetOf(&local)
+	}
 	if t == nil {
 		return nil
 	}
@@ -1247,8 +1317,10 @@ func takesCopies(id string) bool { return id == "trae-cn" }
 // Pi from after Pi 0.54 (its oldest on npm is 0.74.0), reads it as Pi
 // does (core/package-manager.js, userAgentsSkillsDir, @code-yeongyu/senpi
 // 2026.5.13). ZCode reads it beside ~/.zcode/skills (#4987). mu is Pi
-// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu"}
+// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18). oi reads it
+// before its own folder, a skill there by a name in both giving way
+// (src/skills.zig, egoist/oi 83bb6e91).
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "oi"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library
@@ -1278,6 +1350,15 @@ const (
 
 // ompVersion is the version of the omp on PATH, "" when not known.
 var ompVersion = func(a *agent.Agent) string { return a.InstalledVersion() }
+
+func ompVersionFor(a *agent.Agent) string {
+	if a.WSL == "" && a.Bin == "" && strings.HasPrefix(a.ID, "omp#") {
+		base := *a
+		base.ID, base.Bin = "omp", "omp"
+		return ompVersion(&base)
+	}
+	return ompVersion(a)
+}
 
 // since is whether version v, when known, is at or after first.
 func since(v, first string) bool { return v != "" && !agent.Newer(first, v) }
@@ -1319,7 +1400,7 @@ func readsWith(ts []*Target) {
 // whether any place is left.
 func (t *Target) open() bool {
 	if t.Instructions != "" && agent.Taken(filepath.Dir(t.Instructions)) {
-		t.Instructions, t.Override, t.Note, t.Profile = "", "", "", false
+		t.Instructions, t.Override, t.Note, t.Profile, t.Identity = "", "", "", false, false
 	}
 	if t.MCP != nil && slices.ContainsFunc(t.MCP.files(), func(p string) bool { return agent.Taken(filepath.Dir(p)) }) {
 		t.MCP, t.MCPVia = nil, ""
