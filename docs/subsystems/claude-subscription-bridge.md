@@ -1188,7 +1188,16 @@ lifetime with `runTTLFor`:
   `withCaller` takes it off what comes in, so no vendor is sent it.
   `default` gives `claudeRunTTL`: this computer's own pick, or an hour,
   as Claude Code keeps it on a subscription.
-- Else the marks decide, five minutes for a mark with no ttl.
+- Else the marks decide, five minutes for a mark with no ttl. That
+  reading is Claude Code's alone (by its `claude-cli/` User-Agent, or
+  the agent another magpie named), whose 5m pick is a mark with no ttl,
+  and an opted-in client's (`X-Magpie-Cache-Marks: client`). Any other
+  client's marks that name no ttl are the API's default, not a pick
+  (`bareMarksNoPick`, `Request.bareTTL`), and its run goes on to
+  `claudeRunTTL`: a third-party desktop assistant's `{"type":"ephemeral"}`
+  gave every run `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, and a chat paused
+  past five minutes wrote its whole prompt again (#8260). Its explicit
+  `"ttl":"5m"` is still kept.
 - Else `claudeRunTTL`.
 
 Claude Code marks five minutes with no ttl, whether its user picked them
@@ -1209,7 +1218,8 @@ marks decide as before. Chat and Responses requests carry no marks and
 keep `claudeRunTTL`; warmup and usage runs have no request and keep it
 too (`cleanClaudeEnv`). `TestAskedCacheTTL`,
 `TestClaudeRunKeepsTheUsersCacheTTL`, `TestClaudeCacheTTLFromAMagpieOnly`,
-`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`.
+`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`,
+`TestThirdPartyBareMarksPickNothing`.
 
 ## Client-placed cache marks (#1717)
 
@@ -1712,6 +1722,14 @@ is either refused or kept and then taken out by `removeRun`.
   is never told and whose fields (`cch`, `cc_prompt_id`, `cc_prev_req`…)
   change every turn; with it in, no next turn found its run (#1638). The
   exact match is that key, from `nextTurn`'s split of the next request.
+- `hashMessages` reads a text or tool result without the tag
+  billion-context (bili) starts it with, `<acp tokens="…" type="…"
+  time="…">mNNNNN</acp>` and a newline (`withoutContextTag`, #8189). bili
+  sits between Claude Code and magpie and tags every message, the reply
+  too, but the reply only from the request after the one it answered.
+  With the tag in, no next turn found its run, and each was told to a new
+  Claude Code with the whole conversation written to the cache again.
+  `TestContextTaggedConversationGoesOnInItsRun` holds it.
 - It also keeps a `looseTurn`: the same settings without the tools, the
   message count, the conversation before the last turn (hashed; its system
   prompt also without the billing line), and the
