@@ -167,6 +167,10 @@ function drawMaskCard() {
   stat(t("Different values"), sum.distinct);
   stat(t("Requests"), sum.requests);
   if (sum.blocked) stat(t("Held back"), sum.blocked, "held");
+  if (sum.putBack || sum.notPutBack) {
+    stat(t("Put back"), sum.putBack);
+    stat(t("Not put back"), sum.notPutBack, sum.notPutBack ? "held" : "");
+  }
   nums.append(stats);
   const days = el("div", "msk-days");
   nums.append(days);
@@ -812,6 +816,9 @@ function drawMaskOne() {
   back.type = "button";
   back.append(svg("m9.5 3.5-4.5 4.5 4.5 4.5", 12, 1.7), el("span", "", t("Masking")));
   back.onclick = maskOneClose;
+  // the mouse's Back takes it, and Forward opens it again (backforward.js)
+  back.dataset.back = "";
+  back.forward = () => () => maskOneOpen(o.key, o.r);
   bar.append(back);
   if (r) bar.append(el("span", "msk-crumb", "/"), el("span", "msk-when", maskDayName(r.t) + " " + new Date(r.t).toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
   bar.append(el("span", "grow"));

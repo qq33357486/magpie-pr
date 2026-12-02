@@ -207,7 +207,11 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			l.syncMCP(t, b, res)
 			l.syncHooks(t, b, res)
 			l.syncEnv(t, b, res)
-			l.syncSkills(t, res, all)
+			if t.OMB != "" {
+				l.syncOMBSkills(t, res, all)
+			} else {
+				l.syncSkills(t, res, all)
+			}
 		})
 	}
 	// ~/.agents/skills first: an agent that reads it too gets no second
@@ -221,6 +225,12 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			case t.Desktop != nil:
 				if !first {
 					steps = append(steps, func(l *Library) { l.syncDesktopSkills(t, res) })
+				}
+			case t.OMB != "":
+				// after Claude Code's and Codex's, whose folders its
+				// entries name (ombFrom)
+				if !first {
+					steps = append(steps, func(l *Library) { l.syncOMBSkills(t, res, all) })
 				}
 			case (t.Skills != "" && realDir(t.Skills) == shared) == first:
 				steps = append(steps, func(l *Library) {
@@ -671,6 +681,9 @@ type View struct {
 	Plugins     []PluginView `json:"plugins"`
 	Skills      []SkillView  `json:"skills"`
 	FoundSkills []FoundSkill `json:"foundSkills"`
+	// SameNameSkills are the agents' own skills by a name the library
+	// has a skill of too, which FoundSkills leaves out (skill_samename.go)
+	SameNameSkills []SameNameSkill `json:"sameNameSkills,omitempty"`
 	// NewFoundSkills are the names of those the page offers to take over
 	// in one click, and TakeOverAgents and TakeOverDirect what each is
 	// given then besides the agents that had it (skill_takeover.go)
@@ -1094,6 +1107,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 		v.Skills[i].Behind = behind[v.Skills[i].Name]
 	}
 	v.FoundSkills = foundSkills(l)
+	v.SameNameSkills = sameNameSkills(l)
 	v.NewFoundSkills = l.newFound(v.FoundSkills)
 	v.TakeOverAgents, v.TakeOverDirect = l.takeOverDefaults()
 	return v, nil

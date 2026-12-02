@@ -105,6 +105,11 @@ type QuotaWindow struct {
 	Span  time.Duration `json:"-"`
 	Model string        `json:"-"`
 	Aside bool          `json:"aside,omitempty"`
+	// Group is set on a custom provider's quota group (quota_groups.go),
+	// and AlertAt on one with an alert share of its own, which the usage
+	// alert tells it at in place of Settings' (dueAlerts).
+	Group   bool `json:"group,omitempty"`
+	AlertAt int  `json:"alertAt,omitempty"`
 	// Credits is set on each window of a ChatGPT account that holds
 	// credits (has_credits with a balance left, or unlimited): using the
 	// window up doesn't stop it, the vendor spends the credits instead
@@ -169,6 +174,11 @@ type QuotaWindow struct {
 	// starts again, so a sum over accounts counts it as nothing left
 	// (#4791).
 	HeldBy string `json:"heldBy,omitempty"`
+	// ModelsOff is, for the GUI only (WithModelsOff), set on a window that
+	// counts some models only, every one of which the card's account was
+	// set not to serve (Axel Burks on Discord): Usage › Overview and the
+	// menu bar leave it out, the provider's editor shows it.
+	ModelsOff bool `json:"modelsOff,omitempty"`
 	// matches further scopes pools whose membership isn't one model word.
 	matches func(string) bool
 	// models and notModels are the lists a plugin's window named matches
@@ -245,6 +255,12 @@ type SubscriptionQuota struct {
 	// ReadDeferred distinguishes a reading deliberately not requested from
 	// a request that failed. AsOf and ReadAt still date the cached values.
 	ReadDeferred bool `json:"readDeferred,omitempty"`
+	// ReadWhenAsked says the reading AsOf is the one the user last asked
+	// for, kept until the next (agy-cli's, keptAgyUsage): its time is that
+	// refresh's, and nothing was put off, so the app doesn't say the
+	// reading wasn't refreshed this time (Zhenbao TONG on Discord: right
+	// after a refresh it said 本次未主动刷新).
+	ReadWhenAsked bool `json:"readWhenAsked,omitempty"`
 	// ReadError is why the reading AsOf stands in for failed, so a
 	// stand-in that has lasted days says why (tmr11235 on X: agy-cli's
 	// quota "as of" four days back, with no reason given).
@@ -693,6 +709,8 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		}
 	}
 	fetches = append(fetches, pluginUsageFetches(via, hidden, placed)...)
+	// agy's usage, read only when the user refreshes it (agy_asked.go)
+	fetches = append(fetches, agyCardFetches(ctx, via, hidden)...)
 	// each fetch keeps what it read (keepLast) itself: an account's
 	// reading, shared with LoginUsage, is kept once
 	out := make([]SubscriptionQuota, len(fetches))
@@ -840,6 +858,9 @@ type claudeUsageEntry struct {
 	wait     time.Duration // how long after tried it runs again unasked
 	err      error         // what the last run said, when it failed
 	whole    bool          // /usage was read: ws has every window the account has
+	// statuses is each window's status Claude Code told, by kind: a new map
+	// each telling, never written to in place (KeptClaudeLimits)
+	statuses map[string]claudeStatusTold
 }
 
 // windows is what e keeps as of now, partial where /usage never read it.
@@ -1144,7 +1165,8 @@ func claudeWindows(ctx context.Context, user string, active bool) ([]QuotaWindow
 	if c.m == nil {
 		c.m = map[string]claudeUsageEntry{}
 	}
-	c.m[key] = claudeUsageEntry{at: now, ws: ws, heard: e.heard, tried: now, asked: asked, wait: e.wait, whole: true}
+	// a status told stands while /usage reads its window as told
+	c.m[key] = claudeUsageEntry{at: now, ws: ws, heard: e.heard, statuses: c.m[key].statuses, tried: now, asked: asked, wait: e.wait, whole: true}
 	c.Unlock()
 	clearClaudeSaid(user, ws) // read well: the reading decides (claude_said_out.go)
 	// as of now, as a kept reading is: /usage gives a reset to the minute

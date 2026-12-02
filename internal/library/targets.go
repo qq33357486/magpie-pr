@@ -63,6 +63,10 @@ type Target struct {
 	// account (desktop_skills.go): each gets a copy of the skills and their
 	// entries in its manifest.json. Skills is the first one's skills.
 	Desktop []string
+	// OMB is OpenMausBot's data folder, whose imported-skills store
+	// (Skills) takes a copy of each skill with its entry in the store's
+	// index (openmausbot_skills.go).
+	OMB string
 	// Settings is Claude Code's settings.json, whose permissions.deny
 	// leaves out the tools of a server turned off (mcp_tools_off.go)
 	Settings string
@@ -225,6 +229,7 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
 		t.Copy = skipsJunctions(a.ID)
+		t.SharedToo = since(agyVersion(a), agySharedSince[a.ID])
 	case "opencode", "deveco":
 		// DevEco Code is OpenCode's fork and reads as it does: AGENTS.md
 		// in its config folder, else Claude Code's CLAUDE.md, skills there
@@ -314,6 +319,19 @@ func targetOf(a *agent.Agent) *Target {
 		// its own agent folder (agent.muDir): Pi's AGENTS.override.md, else
 		// the first there is of AGENTS.md, AGENTS.MD, CLAUDE.md and
 		// CLAUDE.MD, its mcp.json (Pi's own MCP servers) and its skills
+		d := a.Dir
+		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Override = filepath.Join(d, "AGENTS.override.md")
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.Skills = filepath.Join(d, "skills")
+	case "feynman":
+		// Feynman runs its bundled Pi 1.7.0 on its own agent folder
+		// (agent.feynmanDir; Companion-Inc/feynman src/pi/runtime.ts).
+		// Its --system-prompt replaces Pi's preamble only: Pi still adds
+		// AGENTS.override.md, else the first there is of AGENTS.md,
+		// AGENTS.MD, CLAUDE.md and CLAUDE.MD (dist/core/resource-loader.js,
+		// system-prompt.js), and reads its mcp.json (extensions/mcp/
+		// config.js) and its skills
 		d := a.Dir
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
@@ -790,6 +808,15 @@ func targetOf(a *agent.Agent) *Target {
 		// 2026.11.6 docs/cli/mcp.md, config-reload-plan "mcp" hot;
 		// JeffreyCalm on X)
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtOpenClaw}
+	case "openmausbot":
+		// OpenMausBot offers every bot, whatever its engine, the skills
+		// in its imported-skills store, a copy each with its entry in
+		// the store's index; its own skill folders are read by its
+		// Claude and Codex engines alone (server/imported-skills.ts
+		// nativeSkillFolders, OpenMausBot 0.1.188; j8qrlPuu2Rd8myv on X)
+		t.OMB = a.Dir
+		t.Skills = filepath.Join(a.Dir, "imported-skills")
+		t.Copy = true
 	case "claude-desktop":
 		// Claude Desktop reads only commands from its file: a remote server
 		// is added in its own Connectors settings, or, on magpie's gateway,
@@ -979,6 +1006,12 @@ func wslTargetOf(a *agent.Agent) *Target {
 		t.Skills = filepath.Join(d, "skills")
 	case "mu":
 		d := j(h, ".mu", "agent")
+		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Override = filepath.Join(d, "AGENTS.override.md")
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.Skills = filepath.Join(d, "skills")
+	case "feynman":
+		d := j(h, ".feynman", "agent")
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
@@ -1248,6 +1281,7 @@ func targetsAsleepNow(gone bool) ([]*Target, []*agent.Agent) {
 			out = append(out, t)
 		}
 	}
+	agySharedBoth(out)
 	readsWith(out)
 	for _, t := range out {
 		if t.Agent.WSL != "" {
@@ -1341,10 +1375,11 @@ func takesCopies(id string) bool { return id == "trae-cn" }
 // Pi from after Pi 0.54 (its oldest on npm is 0.74.0), reads it as Pi
 // does (core/package-manager.js, userAgentsSkillsDir, @code-yeongyu/senpi
 // 2026.5.13). ZCode reads it beside ~/.zcode/skills (#4987). mu is Pi
-// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18). oi reads it
+// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18), Feynman's bundled
+// Pi 1.7.0 too (core/package-manager.js). oi reads it
 // before its own folder, a skill there by a name in both giving way
 // (src/skills.zig, egoist/oi 83bb6e91).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "oi"}
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library
@@ -1372,6 +1407,23 @@ const (
 	ompSharedSince = "11.0.0"
 )
 
+// agy reads ~/.agents/skills from 1.5.16 (its bundled CHANGELOG: "Added
+// discovery of user-global skills in ~/.agents/skills", a skill by the
+// same name in ~/.gemini taking precedence). The Antigravity app reads it
+// through the same customizations code; 2.36.0 is the first it was seen
+// in (#8390, with agy 1.5.20), and an app or agy whose version isn't
+// known is taken for one before, given its own link as until now.
+var agySharedSince = map[string]string{"agy": "1.5.16", "antigravity": "2.36.0"}
+
+// agyVersion is agy's version, or the Antigravity app's; "" when not
+// known.
+var agyVersion = func(a *agent.Agent) string {
+	if a.ID == "antigravity" {
+		return a.AppVersion()
+	}
+	return a.InstalledVersion()
+}
+
 // ompVersion is the version of the omp on PATH, "" when not known.
 var ompVersion = func(a *agent.Agent) string { return a.InstalledVersion() }
 
@@ -1389,8 +1441,30 @@ func since(v, first string) bool { return v != "" && !agent.Newer(first, v) }
 
 // readsSharedDir is whether the agent reads ~/.agents/skills besides its
 // own folder, so a skill kept there reaches it whatever is ticked.
+// indexed is an agent whose skills are listed in a file of its own
+// besides their folders (Claude Desktop's manifest, OpenMausBot's index):
+// each is given a copy by a sync of its own, and its folder's skills
+// that magpie didn't put there are its own, kept there.
+func (t *Target) indexed() bool { return t.Desktop != nil || t.OMB != "" }
+
 func (t *Target) readsSharedDir() bool {
 	return t.SharedToo || slices.Contains(readsShared, t.Agent.ID)
+}
+
+// agySharedBoth keeps agy's and the Antigravity app's own links while
+// either one reads no ~/.agents/skills: the two read the one
+// ~/.gemini/config/skills, so a link left out for the app would be gone
+// for an older agy too.
+func agySharedBoth(ts []*Target) {
+	var pair []*Target
+	for _, t := range ts {
+		if t.Agent.ID == "agy" || t.Agent.ID == "antigravity" {
+			pair = append(pair, t)
+		}
+	}
+	if len(pair) == 2 && pair[0].SharedToo != pair[1].SharedToo {
+		pair[0].SharedToo, pair[1].SharedToo = false, false
+	}
 }
 
 // readsWith adds to each agent's SkillsAlso the agents whose folder it

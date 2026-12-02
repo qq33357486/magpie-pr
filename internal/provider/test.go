@@ -279,6 +279,16 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
 	if q.OpenCodeFree(model) && body != "" {
+		if q.ZenFreeOnGo(model) && proto != Gemini {
+			// one of Zen's free models an OpenCode Go key lists, asked at
+			// Zen's free tier as the gateway asks it (forwardOnce), and
+			// signed there with the public key (probeOnce); asked at Go
+			// it was refused "isn't included in OpenCode Go" (CorrectRoad
+			// on X, 测试模型)
+			if u := ZenFreeOnGoURL(url, proto); u != "" {
+				url = u
+			}
+		}
 		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body)
 	}
 	if q.IsCline() && body != "" {
@@ -876,7 +886,10 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 	} {
 		for _, pool := range pools {
 			for _, m := range pool {
-				if public && !p.OpenCodeFree(m.ID) {
+				if public && !p.OpenCodeFree(m.ID) || !public && p.ZenFreeOnGo(m.ID) {
+					// a Go key is tested on a model Go serves it, never
+					// on one of Zen's free models it lists, which the
+					// public key answers whatever the key (opencode_go_zen.go)
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && !slices.Contains(skip, m.ID) && want(m.ID) && sees(m.ID) {
@@ -1114,6 +1127,9 @@ func (p Provider) v1Missable(proto Protocol) string {
 
 func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body []byte, model string, wait time.Duration) (r Result) {
 	ctx = WithModel(ctx, p.ID, model) // the model's own headers, as its requests carry
+	if ModelProxy(p.ID, model) != "" {
+		ctx = p.Via(ctx) // and its own proxy (modelproxy.go)
+	}
 	r = Result{Protocol: proto, Model: model}
 	if model == "" {
 		r.Error = "no model to try: expose one, or refresh the model list"
@@ -1185,7 +1201,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// the test is told the error (WaitHeader, plugins#827)
 		req.Header.Set(WaitHeader, strconv.Itoa(int(wait/time.Second)))
 	}
-	if err := p.Sign(ctx, req, proto, body); err != nil {
+	if err := p.zenFreeSigner(req).Sign(ctx, req, proto, body); err != nil {
 		r.Error = err.Error()
 		return r
 	}
@@ -1239,6 +1255,12 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	if err == nil && proto == Chat {
 		// a GLM Coding Plan's key at Zhipu's pay-as-you-go endpoint
 		res, err = RetryZhipuCoding(p, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
+		// a free model OpenCode Go turns away ("Model is unavailable",
+		// "isn't included in OpenCode Go") asked at Zen's free tier with
+		// the public key, as the gateway asks it
+		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
 	}
 	if err == nil {
 		// Zhipu's Responses API refuses a key 200, in an envelope: the

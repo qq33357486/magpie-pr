@@ -146,6 +146,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ModelSystemPrompts:   map[string]string{"p/m": "Answer in Chinese."},
 		ModelTiers:           map[string]string{"p/m": "ultrafast"},
 		ModelUpstreams:       map[string]string{"p/m": "deepinfra/fp4"},
+		ModelProxies:         map[string]string{"p/m": "direct"},
 		ModelEffortOverrides: map[string][]string{"p/m": {"low", "high"}},
 		ModelFastOffered:     map[string]bool{"p/m": true},
 		RedactRules:          []redact.Rule{{Kind: "prefix", Prefix: "oc_sk_"}},
@@ -172,6 +173,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		UsageCardsHidden:     []string{"stepfun|balance"},
 		UsageWindowsHidden:   []string{"antigravity|Claude & GPT"},
 		ClientAgents:         map[string]string{"hermes-codex-thread-bridge": "codex"},
+		UsageBound:           map[string]string{"relay-quota": "relay"},
 		PlainNames:           true,
 		PlainOwnNames:        true,
 		AgentSuffix:          map[string]string{"pi": "off"},
@@ -247,6 +249,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.BusyLoad = 150                                // the Routing page's busy-load
 	was.MTLS = true                                   // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                     // Settings > General's Background image, appearance/wallpaper
+	was.WallpaperShow = 28                            // and how much of it shows, the same route
 	was.Contrast = settings.ContrastMore              // Settings > General's Increase contrast, sent by its own row alone
 	was.HTTPS = true                                  // Network and sharing's settings/https
 	was.OnTop = true                                  // the title bar's pin, window/ontop

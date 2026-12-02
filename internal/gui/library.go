@@ -241,6 +241,10 @@ func revealable(v *library.View) []string {
 	for _, s := range v.FoundSkills {
 		out = append(out, s.Link, s.Shared)
 	}
+	// an agent's own by a library skill's name, and where it links to
+	for _, s := range v.SameNameSkills {
+		out = append(out, s.Path, s.Link)
+	}
 	for _, h := range v.FoundHooks {
 		out = append(out, h.File)
 	}
@@ -271,6 +275,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 	browserRoutes(mux, w)
 	memoryRoutes(mux)
 	memoryDistillRoutes(mux)
+	memoryClaudeMemRoutes(mux)
 	memorySemanticRoutes(mux)
 	mux.HandleFunc("GET /api/library", func(rw http.ResponseWriter, r *http.Request) {
 		v, err := libraryRead(nil, r.URL.Query().Get("glance") == "1")

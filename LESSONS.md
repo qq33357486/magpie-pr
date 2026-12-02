@@ -391,6 +391,17 @@ could match the same key.**
 
 ## Verification
 
+**A slow line in a test is slowed by its sender, not by a slow reader.**
+- TestSlowTransferIsNotCutShort (#6580) slowed its upload with a server
+  reading 64 KB every 125 ms. The window closed, and macOS opened it
+  again on its 500 ms TCP timer, so the body moved in ~510 ms steps,
+  half the test's 1 s watchdog, and a runner pause over ~0.5 s failed
+  it for two weeks. 78eeb6ddd paces the client's connection instead.
+- Found by stopping the test process (SIGSTOP/SIGCONT) at set points and
+  logging the gaps the watchdog saw. `go test ./pkg` hides a passing
+  test's stderr: run the test binary, or -v, to see what it logs.
+- Seen 1× (2026-12-01).
+
 **A fixed date in a test is checked against every clock the code reads.**
 - 3c4b4dc97 (#1591) held usage's clock at 2026-10-15 12:00 and wrote its
   rollouts then, but /api/sessions/overview counts seven days up to the
@@ -415,20 +426,8 @@ variable of its own.**
 - Seen 1× (2026-11-12).
 
 **Work added to a path every request or poll takes is costed at that
-rate and at its largest input.**
-- 644f4316f's Codex model/effort consumption was read again on every 15s
-  Sessions poll. 019199e0f reads it again only when a call, price or
-  identity changed, before a release.
-- b14784c03 (10-18) put `failure(hw.code(), hw.errBody())` in an if's
-  init in serve, so it ran on every try, a passing one too. A JSON reply
-  is held whole, and `failure` over a 24MB one took 1m45s, so
-  TestPluginStreamLargeReplies' JSON cases waited past their client's
-  timeout on ubuntu and macOS CI. 7ac20247a reads the body only once
-  the try is known to have failed, as every other `failure` call in
-  serve does.
-- Put a body scan after the cheap checks that rule it out, and time it
-  on the largest reply a test has.
-- Seen 2× (2026-10-14, 2026-10-18).
+rate and at its largest input** is in the code standards since 12-02. See
+[Moved to the code standards](#moved-to-the-code-standards).
 
 **A new route, setting or agent runs the packages whose guards list
 them.** TestEveryRouteHasACommandOrIsNamed (internal/cli) lists every
@@ -541,9 +540,31 @@ back every line after it, and the log moves in bursts.
   with `page.setDefaultTimeout(5000)` and no 60s navigation timeout, and
   ran only their own file. nav-timeout.test.cjs (#4787's guard) failed
   CI's cli job from cf20df721 for ~2h until 2acc2660e.
+- 12-02: 40f1d7728 (focus-ring-room) and 62ccc5d52 (font-weight-follows)
+  did it again with a 10s default; the cli job was red from da9782739
+  until 9ce54e4d8. Both were pushed with the whole GUI suite still
+  queued or running, and nav-timeout, which takes under a second, was
+  not among the files they ran.
+- Later on 12-02, a third time: 922882660 (modal-centred-resize) ran
+  78 GUI tests and the 24 files that resize a dialog, but not
+  nav-timeout. The cli job was red from 2e5267ae6 until a771504c9.
+  Three files in one day means the rule in this file is not holding;
+  a GUI run that leaves out these guards should be refused.
 - Run `node --test internal/gui/tests/nav-timeout.test.cjs` and the
   other whole-folder guards with any new file there.
-- Seen 1× (2026-11-18).
+- Seen 2× (2026-11-18, 2026-12-02).
+
+**A new test, a ported one too, runs with -count on every OS it can
+fail on before it lands.**
+- qq01-hub's TestClaudeSandboxIgnoresMachineClaude (#8274) was green
+  in its author's -count=3 on Windows and in one run on macOS. At
+  -count=15 on mote it was red 4 of 15 with the fix in place: testenv's
+  background warm-up of a stand-in ran the recording fake the test had
+  just written over it. 4f7654684 fixed the test, and 46d873672 fixed
+  the class in testenv.Program.
+- A fake that records its runs logs its args and parent when it goes
+  red; that found the caller in one run.
+- Seen 1× (2026-12-02).
 
 **A suite's log is kept whole until its reds are named.**
 - 5b12407e8 (10-17) piped a full run through tail, lost which
@@ -560,8 +581,13 @@ back every line after it, and the log moves in bursts.
   provider file", named issues for some files and left "the rest" to
   another session's rerun. A red counted before the run ends can't be
   told from one the change made later in the same run.
-- Seen 3× (2026-10-17, 2026-10-28, 2026-11-18); moved to the code
-  standards.
+- 12-02: the review's own check of #8163's port (a7776ef1f) ran
+  internal/plugin under -race through `| tail -3`. It said FAIL at
+  322s and nothing else; three runs after it with the log kept were
+  ok, so a red in that package has no name. A verification script
+  writes each run to its own log file before it greps anything.
+- Seen 4× (2026-10-17, 2026-10-28, 2026-11-18, 2026-12-02); moved to
+  the code standards.
 
 **A red only CI's OS shows is probed on CI's runners, with the
 suspect switched on and off, not rerun.** Start from what changed in
@@ -656,6 +682,18 @@ push.**
 - Run `go mod download` for it in the test, or keep the bytes it checks in
   testdata.
 - Seen 1× (2026-10-10).
+
+**A test of a checked-in data file checks that every line reads, never a
+copy of its lines.** A change to the data then runs the tests that read
+it.
+- 85cdb3bb7 (12-01) added one alias line to site/contributors-aliases.txt.
+  It ran aliases() by hand, not `node --test site/*.test.mjs`. credits.test
+  pinned the file's three lines, so the cli (linux) job was red on every
+  push after it. d60b43507 (11-29) had changed the same pin for its own
+  line. 79d72db40 (#8535) checks that every line parses, none warned
+  about or left out. It also unpinned `excluded()` from `[]`, which the
+  first exclusion would have turned red.
+- Seen 1× (2026-12-02).
 
 **A check that a value is gone looks past text magpie generates** is
 in the code standards since 11-16. See
@@ -892,6 +930,21 @@ that counts the page's requests, before it lands.**
   and without it, 30 of the files gave 640 and 641 reds.
 - Seen 1× (2026-11-15).
 
+**A row added to an editor runs every GUI file that opens that editor,
+not only the files named for the row.**
+- 5bcdf706d (12-02) added the Review row to the Routing group editor and
+  ran group-review, group-redact, group-classify-prompt and i18n-keys.
+  The editor grew, so the Routing view ran past an 1800px window in
+  chromium en, and menu-input-scroll went red (#8605): a native scroll
+  after the click, put back three times by the click hold, was given
+  back by `puttingBack` as unheard wheels and closed the menu. The same
+  scroll moved 1px at its parent.
+- 97 test files match `rt-gedit`; a change to the editor's height runs
+  them all in both engines, or the whole suite. A test that passes only
+  while the page fits its window shows the page's behaviour on a shorter
+  screen, so the issue says so rather than the window being lengthened.
+- Seen 1× (2026-12-02).
+
 **A test that breaks a shared file puts its bytes back, and its cleanup
 checks the write.**
 - ea3dee96a (10-16) had TestFetchPrivateEntries write "{not json" to the
@@ -972,6 +1025,14 @@ cause:
   injecting the reuse (60.03s red, 2.4s green after), not by rerunning. A
   port a test frees can be handed to anything next: d0ccbbebc fixed the
   gateway's proxy-down tests for the same reason.
+- 12-02: the same reuse came back a third time. #7871 (3f62deaec)
+  refused the offline verdict's dials of TestOfflineRestsNobody's freed
+  ports and left the provider request going to them, so on ubuntu CI at
+  1cdf1dac0 another test's FakeVendor got the port and answered 421
+  (#8515). Each fix had mended the one test. 14d64793d fixed the helper
+  every dead address goes through: `testenv.DeadAddr`, a port below
+  every system's ":0" range. A dead address in a test comes from it,
+  never from a listener the test closed.
 - TestUnreadLoginsNotWrittenOver needed two writes inside one wall-clock
   second (a `.bad-<second>` name) and failed on Linux CI (237d216b). Test a
   name made from time.Now() across a second boundary.
@@ -1038,11 +1099,33 @@ cause:
   in five packages, each a binary held 45 to 49 minutes after its
   tests passed. 6da24041b bounded the waits. A wait that only saves
   time (a warm-up, a cache fill) has a deadline from its first commit.
+- 12-02: and again. qq01-hub posted a fix for #8329
+  (TestWebBackendKeepsMemory, a port freed by freePort and taken before
+  the child bound it) on 11-30, with a red reproduction. It sat for two
+  days until the test went red on macOS CI at 6b6292a0b. 7f67a5fed
+  landed it unchanged. The same day, 36 open test issues had a
+  contributor's patch in a comment and none had a commit on main;
+  qq01-hub alone had about 80 fix branches. The same day 4eb7a2940
+  landed #8360's, a GUI test red 20 of 20 on main for three days.
+  The tick that sees a patch on a red issue reviews it.
+  - Also 12-02: #4388 (model-chip-steady, 20 of 20 red, deterministic)
+    was red for five weeks under four "also red here" and "Not taking
+    it" comments. Its cause was 9b538a3f3 (10-29), whose body said "the
+    whole GUI suite is still running; any red in it gets an issue" and
+    nothing followed. The fix was a test line (e256ef22b). A red that
+    is the same every run is a bug the first commenter takes, and a body
+    that says a run is still going names where its result will be.
   - The same day's macOS CI red at 0d78451cb (share 1 at its 45-minute
     cap, no line printed) was first put down to #5267 by the review. It
     was go test reading internal/library's 2.7 GB test log
     (2af7afb83, #8401), found by tracing the go command. A red with no
     output is measured before it is filed under a known issue.
+  - Later on 12-02, once more: joei4cm's patch for #8085
+    (TestDownloadStallEveryTimeSaysSo counting tries in the server
+    while the stall timer can end a try before it leaves) sat on its
+    fork for three days, until ubuntu CI went red at e2837854e. It
+    landed unchanged in 3ff812e63, red 3 of 3 on the old test with a
+    60ms late request.
   - One test's subtests were filed three times: #2169, #2711 and #2737
     are all TestTranslatedStreamKeepsClientAlive. Search the test's name
     before filing, and file per test.
@@ -1426,6 +1509,13 @@ standards since 10-18, widened to a worktree and its logs. See
 
 ## Moved to the code standards
 
+- **Work on a path every request or poll takes is costed at that rate
+  and its largest input** (10-14, 10-18, 12-02). On 12-02 ggbdpq's #8491
+  patch read and parsed every synced day of every other computer since a
+  balance was typed, on each ask, and /api/providers and the Usage
+  page's cards ask on every poll. Caught at the port: 1cdf1dac0 keeps the
+  sum with the days' path, size and time written, and its test is red on
+  the patch alone (5 reads for 5 asks).
 - **A record is written once its run has ended** (10-17, 10-28,
   11-18). On 11-18 97e0ecdaa was pushed with the GUI suite at 3736
   tests and 127 red, "the rest" of them left to another session.
@@ -1438,6 +1528,13 @@ standards since 10-18, widened to a worktree and its logs. See
   On 11-16 64c426158 ran the GUI suite on mica beside another session's
   full suite, was pushed with it still running, and named its 90 reds by
   page, not by issue.
+  On 12-02 the lock itself stalled WSL. One `make test-ui` had held it
+  for 8h45m, because its last file had been hung for 6h and node --test
+  has no timeout. Seven suites were queued behind it, and two commits
+  (2d0d63b2d, 5bcdf706d) shipped without the full suite. be477b9c4
+  (#8534) gave test-ui a timeout and force-exit. A lock everyone waits
+  on needs every run under it to end, so anything taking the lock gets
+  a time limit.
 - **A check that a value is gone looks past text magpie or the test
   made up** (10-10, 11-10, 11-15). On 11-15 TestMoreKinds checked that
   the user name "ops" was gone, and the made-up name for it, eight

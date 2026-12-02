@@ -114,6 +114,10 @@ func listedFast(p Provider, model string) bool {
 		switch p.Account.Agent {
 		case "codex":
 			return strings.HasPrefix(model, "gpt-")
+		case ChatGPTAPIID:
+			// OpenAI's API, where its list for the sign-in says so: the
+			// same "priority" Codex's /fast asks for (#7493)
+			return slices.Contains(siwcTiers(model), "priority")
 		case "cursor":
 			if strings.HasSuffix(model, "-fast") {
 				return false
@@ -305,6 +309,9 @@ func (g *Group) RenameMember(from, to string) {
 	}
 	if g.Pick == from {
 		g.Pick = to
+	}
+	if g.Review == from {
+		g.Review = to
 	}
 	for i, f := range g.Fast {
 		if f == from {
