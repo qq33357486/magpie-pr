@@ -803,6 +803,23 @@ rule. This changes the trace, not the candidates' routing order.
   report below. What is left is magpie's own work
   (the catalog, parsing, planning, reading the usage log), ~8.5s at its
   slowest (a cold catalog sync), so 30s gives it room on a loaded machine.
+  Time magpie stood still counts toward neither limit: with the computer
+  asleep, the app suspended or starved of CPU, nothing runs, its timers
+  included, and Go's clock on Windows counts sleep as time gone by, so a
+  request found on resume was answered 504 for time magpie never ran in
+  (connor_yang on Discord: held 1m12s, 0.3s in known waits, the 30s timer
+  fired 42s late). The unknown and most timers are set at most
+  `unroutedStep` (5s) at a time (`armUnknown`, `armMost`), and a firing
+  more than `unroutedLate` (1s) past its time adds that lateness, less any
+  part inside a wait that already doesn't count, to `ustood` or `mstood`
+  (`stoodStill`), which `unknownLocked` and `unmaskedLocked` leave out. At
+  most a step of a stall is still counted; a hold on magpie's own work
+  fires its timers on time and is answered as before.
+  `TestUnroutedStoodStillNotCountedUnknown`,
+  `TestUnroutedStoodStillNotCountedMost` and
+  `TestUnroutedReportSaysStoodStill` fire the first timer late through
+  `unroutedAfter`
+  ([`unrouted_stood_test.go`](../../internal/gateway/unrouted_stood_test.go)).
   With no route and nothing written, the error is sent in its client's
   protocol, whole (`Content-Length`, `Connection: close`) so the client
   has it while the handler may still be held; its context ends with
@@ -824,7 +841,8 @@ rule. This changes the trace, not the candidates' routing order.
   request was routed or answered meanwhile), written through a temp file and renamed,
   the newest `heldKept` (5) kept. It has the time, version and system,
   method and path, the model and agent, how long it was held, each kind
-  of known wait and its time ("(under way)" for the one it was in), the
+  of known wait and its time ("(under way)" for the one it was in), how
+  long magpie stood still (`stood still:`, also in the log line), the
   body room's state, the requests in flight, where the request itself
   stood (`stood at:`, the first of magpie's own functions on its
   handler's stack and what it waited in, and that stack in full under
@@ -1420,6 +1438,30 @@ prefers a whole-key limit, and a remote's key card leaves such limits out
 `TestScoped*` in `internal/budget`. A local magpie
 asks it with each of its remote-magpie keys for that key's card on its
 Usage page (#1547), a window per limit's cap.
+
+Every key, limited or not, also says what it has used today, this month
+and in all (CorrectRoad on X: each key's spend in dollars, as sub2api
+shows it). `budget.AllWithSpend` sums a `day`, a `month` and a `total`
+window beside the key's own limits in `AllOf`'s one pass over the usage
+log (`statusesOf`), so its limits come out the same, and gives each key a
+`budget.Spending` of `Spend` (calls, tokens, cost, unpriced). A window
+counts what a limit would: the key's own calls and those of the keys
+issued under it, not a call turned away, reported by an app, a probe or
+another computer's; tokens are input, output and cache writes (no cache
+reads, as a limit by default), and the cost is `usage.NewCoster`'s, the
+Usage page's prices, a call with no known price counted apart. Day and
+month follow Settings' zone and day start. `withLimits` puts it on each
+row of `/api/caller-keys` and every key action's answer as `spend`, and
+the Gateway page draws it under the key's row (`gatewaySpendLine`:
+Today, This month, In all, each tokens · cost in Settings' currency, the
+call counts in its tooltip; nothing for a key never used), reading it
+again every 15s while a key is on and the page is in sight. The Usage
+page's breakdown by key is its own: the Gateway keys section and the
+Requests ledger's Gateway key split count a key's own calls
+(`CallerKeyID`) over the page's period. Tests:
+`TestAllWithSpendSumsEveryKeysWindows` in `internal/budget`,
+`TestCallerKeysListSpendWithoutALimit` in `internal/gui`,
+`gateway-key-spend.test.cjs`.
 
 A key's `MaxConcurrency` (young02036 on Discord; `access.Key`, set by the
 `concurrency-key` action, the key row's "at once" badge or `magpie
@@ -3749,6 +3791,14 @@ beside `Models`, not an entry in it: an image id in `Models` would be
 offered to agents to chat with, and the allow list would make hiding one
 picking every chat model by hand. A Save that leaves `hiddenDrawers` out
 keeps the old list; `[]` ticks them all again.
+
+A list of two or more has the chat models' Select all / Select none row
+above its chips (jimlee0824v2 on X: ~35 image models unticked one by
+one). Select none adds every listed id to the hidden list, Select all
+takes them out, and a hidden id the list no longer has stays hidden. The
+chips and the row are `mediaChips` in modelorder.js, which the editor
+waits for (`advMod`), out of app.js's core budget;
+`media-select-all.test.cjs`.
 
 `gateway.OfferedDrawers` is `Drawers` less the hidden ones. It is what
 lists image models to pick from or picks among: `AutoDrawer`,

@@ -43,6 +43,13 @@ type Target struct {
 	// SkillsAlso are agents whose skills this one reads as well, as
 	// OpenCode reads Claude Code's.
 	SkillsAlso []string
+	// SameSkills are the other agents whose skills folder is this one's,
+	// links followed, and SameMCP those whose MCP file is this one's
+	// (twins): Antigravity's app and agy, both in ~/.gemini/config. A
+	// skill or server given to one is the other's too, so the library
+	// gives it to all or none (twins.go, ggbr on Discord).
+	SameSkills []string
+	SameMCP    []string
 	// MCPVia is the extension the agent reads its MCP servers through, for
 	// one that has none of its own.
 	MCPVia string
@@ -784,6 +791,13 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, liveAgentMCP), Format: fmtLiveAgent}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		t.Copy = true
+	case "claude-science":
+		// Claude Science's daemon finds its skills in its org's folder
+		// and runs the servers of local-mcp.json, both where its
+		// config.toml puts them (science.go); it skips a skill that is a
+		// link, so it gets copies, and a config it can't read is one
+		// magpie writes nothing by
+		scienceTarget(t, h, filepath.Join(h, ".claude-science"), nil)
 	case "pi-desktop":
 		// PI-Desktop's host reads its user-wide MCP servers, a file each,
 		// from servers and its skills from skills in $PI_DESKTOP_AGENTS_DIR,
@@ -860,6 +874,21 @@ func setOmpTarget(t *Target, a *agent.Agent) {
 	t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtOmp}
 	t.Skills = filepath.Join(d, "skills")
 	t.SharedToo = since(ompVersionFor(a), ompSharedSince)
+}
+
+// scienceTarget gives t Claude Science's skills and servers for the home
+// folder h, as the daemon there finds them (sciencePlaces). While where
+// they are can't be told, nothing is written and each sync says why, at
+// the places it has with no config.toml, for the agent to be listed.
+func scienceTarget(t *Target, h, dir string, linux func(string) string) {
+	skills, mcp, err := sciencePlaces(h, dir, linux)
+	if err != nil {
+		t.Unreached = err
+		skills, mcp = filepath.Join(dir, "skills"), filepath.Join(dir, "mcp", scienceMCP)
+	}
+	t.MCP = &mcpFile{Path: mcp, Format: fmtScience}
+	t.Skills = skills
+	t.Copy = true
 }
 
 // firstThere is the first of names in dir that is there, as an agent that
@@ -1052,6 +1081,16 @@ func wslTargetOf(a *agent.Agent) *Target {
 		if filepath.Base(a.Dir) == ".kimi-code" {
 			t.Instructions = filepath.Join(a.Dir, "AGENTS.md")
 		}
+	case "claude-science":
+		// its folder is the distro's ~/.claude-science (agent.scienceInWSL);
+		// a path its config.toml names is the distro's
+		scienceTarget(t, h, j(h, ".claude-science"), func(p string) string {
+			o, err := agent.WSLLocal(a, p)
+			if err != nil && t.Unreached == nil {
+				t.Unreached = err
+			}
+			return o
+		})
 	case "goose":
 		// its config.yaml is the distro's ~/.config/goose's; the skills it
 		// reads first are the distro's ~/.agents/skills, which aren't
@@ -1283,6 +1322,7 @@ func targetsAsleepNow(gone bool) ([]*Target, []*agent.Agent) {
 	}
 	agySharedBoth(out)
 	readsWith(out)
+	sameWith(out)
 	for _, t := range out {
 		if t.Agent.WSL != "" {
 			keepShape(t)

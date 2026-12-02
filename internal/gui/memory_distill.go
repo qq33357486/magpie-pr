@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/memdistill"
+	"github.com/yetone/magpie/internal/memory"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -229,6 +231,13 @@ func keepMemory(ctx context.Context, gw func() *gateway.Server) <-chan struct{} 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		// what an import left To review before imports were kept goes
+		// in use at start, not an hour on (ApocalypseYun on X)
+		if n, err := memory.KeepImports(); err != nil {
+			log.Println("memory: keeping imports:", err)
+		} else if n > 0 {
+			log.Printf("memory: %d imported memories in use", n)
+		}
 		keepDistilling(ctx, gw)
 	}()
 	go func() {
@@ -266,16 +275,18 @@ func memoryDistillRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(rw, v)
 	})
-	// {on, model, effort?, days?}: switched or a model picked; switched
-	// on, it reads at once. effort and days, when sent, pick the
+	// {on, model, effort?, days?, keep?}: switched or a model picked;
+	// switched on, it reads at once. effort and days, when sent, pick the
 	// reasoning level and how far back it reads; a longer range reads at
-	// once too
+	// once too. keep, when sent, puts what is found in use at once
+	// (memdistill.SetKeep, #8712)
 	mux.HandleFunc("POST /api/memory/distill", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			On     bool    `json:"on"`
 			Model  string  `json:"model"`
 			Effort *string `json:"effort"`
 			Days   *int    `json:"days"`
+			Keep   *bool   `json:"keep"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -288,6 +299,12 @@ func memoryDistillRoutes(mux *http.ServeMux) {
 		was, _ := memdistill.Load()
 		if in.Effort != nil {
 			if _, err := memdistill.SetEffort(*in.Effort); err != nil {
+				fail(rw, err)
+				return
+			}
+		}
+		if in.Keep != nil {
+			if _, err := memdistill.SetKeep(*in.Keep); err != nil {
 				fail(rw, err)
 				return
 			}

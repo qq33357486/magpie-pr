@@ -1936,7 +1936,11 @@ function routingPage(part) {
   // what it adds to GitHub's refusal of a Copilot account under its terms
   // (provider.CopilotToSHint)
   const COPILOT_TOS = "GitHub turned this account's Copilot requests away under its Terms of Service (its limits on automated and heavy use), not for its sign-in, so signing in again doesn't help; the account rests, and other accounts and providers are used. If it lasts, look for mail from GitHub about the account, or ask GitHub Support";
-  const HINTS = [WB_REFUSED, BLOCKED, ZCODE_BLOCKED, AG_TURNED_AWAY, AG_CODEX, AG_HERMES, AG_OPENCODE, AG_CODEX_CLI, AG_PI, AG_RFC, WB_RESTRICTED, COPILOT_TOS];
+  // what it adds to the Cline API's 401 for a ClinePass key it doesn't
+  // take, whose own words tell the user to update Cline
+  // (provider.ClineKeyHint)
+  const CLINE_KEY = "Cline didn't take this provider's API key: it is mistyped, deleted, or not a Cline API key. Its advice to update applies to Cline's own app, not to magpie; make a key at app.cline.bot under Settings › API Keys and paste it into this provider";
+  const HINTS = [WB_REFUSED, BLOCKED, ZCODE_BLOCKED, AG_TURNED_AWAY, AG_CODEX, AG_HERMES, AG_OPENCODE, AG_CODEX_CLI, AG_PI, AG_RFC, WB_RESTRICTED, COPILOT_TOS, CLINE_KEY];
 
   function trySaid(r, i) {
     const tr = r.tries[i], w = tried(r, tr), agent = agentName(r.agent);
@@ -5536,7 +5540,7 @@ function routingPage(part) {
     const bar = planWindow(stops.length ? stops : shares);
     const top = bar || ws[0];
     const same = (w) => w.name === top.name && (w.pool || "") === (top.pool || "");
-    const line = (w) => t(w.name) + " " + quotaText(w);
+    const line = (w) => winName(w) + " " + quotaText(w);
     const soon = ws.map((w) => w.firstReset).filter(Boolean).sort()[0];
     // when the figure's window starts again, the soonest of the accounts',
     // as an account's own row says it
@@ -5565,8 +5569,8 @@ function routingPage(part) {
     return q ? (familyWindows(q.windows) || []).map((x) => {
       const at = x.resetsAt ? new Date(x.resetsAt) : null, v = quotaText(x);
       return { x, q, k: shortWindow(x.name), v, r: at ? resetInText(at) : "",
-        text: t(x.name) + " " + v + (at ? " · " + resetInText(at) : ""),
-        tip: t(x.name) + " " + v + (at ? " · " + resetText(at) : "") };
+        text: winName(x) + " " + v + (at ? " · " + resetInText(at) : ""),
+        tip: winName(x) + " " + v + (at ? " · " + resetText(at) : "") };
     }) : [];
   }
 
@@ -5595,7 +5599,7 @@ function routingPage(part) {
     for (const q of cards) {
       const who = cards.length > 1 && q.user ? q.user + ": " : "";
       for (const x of familyWindows(q.windows) || []) {
-        out.push({ text: who + t(x.name) + " " + quotaText(x) + (x.resetsAt ? " · " + resetInText(new Date(x.resetsAt)) : "") });
+        out.push({ text: who + winName(x) + " " + quotaText(x) + (x.resetsAt ? " · " + resetInText(new Date(x.resetsAt)) : "") });
       }
     }
     return out;
@@ -7519,7 +7523,7 @@ function routingPage(part) {
       line.append(name, bar, said);
       line.dataset.provider = key;
       line.title = tipLines(pv, subs.length > 1 && t("{n} accounts", { n: subs.length }),
-        ...ws.map((w) => t(w.name) + (w.plan ? " · " + planName(w.plan) : "") + " " + quotaText(w)),
+        ...ws.map((w) => winName(w) + (w.plan ? " · " + planName(w.plan) : "") + " " + quotaText(w)),
         unknown && t("{n} couldn't be read", { n: unknown }),
         t("What is left of this provider's accounts the group can use, together: amounts of one unit added up, a share the mean of the accounts on one plan. Each account is on the Usage page."));
       lines.push(line);
@@ -8788,7 +8792,7 @@ function routingPage(part) {
     if (flow) {
       const fold = el("button", "rt-gal-sub");
       fold.type = "button";
-      fold.append(svg("M9 6l6 6-6 6", 10, 2.4), t("Models"));
+      fold.append(t("Models"), svg("m6.8 5.5 2.5 2.5-2.5 2.5", 12, 1.8));
       fold.setAttribute("aria-expanded", String(galModels));
       list.hidden = !galModels;
       fold.onclick = () => { galModels = !galModels; fold.setAttribute("aria-expanded", String(galModels)); list.hidden = !galModels; };
@@ -9547,8 +9551,9 @@ function routingPage(part) {
       while (groups.groups.some((x) => x.id === id)) id = `${base}-${++n}`;
       return id;
     };
+    const refOf = () => g?.ref && idOf() === g.id ? g.ref : "group/" + idOf();
     const showId = () => {
-      idHint.textContent = t("Agents pick it as {id}", { id: g?.ref && idOf() === g.id ? g.ref : "group/" + idOf() }) +
+      idHint.textContent = t("Agents pick it as {id}", { id: refOf() }) +
         (g && idOf() !== g.id ? " · " + t("an agent set to {id} needs setting again", { id: g.ref || "group/" + g.id }) : "");
     };
     // what the agents' lists will call it (#868: an agent's narrow menu
@@ -9557,7 +9562,9 @@ function routingPage(part) {
     // here (PAMI on Discord); a group saved here is one the user made
     const sfxSaid = el("span", "hint");
     const sayLabel = () => {
-      sfxSaid.textContent = t("Agents’ lists show “{label}”", { label: (d.name.trim() || t("New group")) + (suffixMode() === "on" ? " · routing group" : "") }) +
+      // Model IDs as names (#8645): its id, as a model's
+      const mode = suffixMode();
+      sfxSaid.textContent = t("Agents’ lists show “{label}”", { label: mode === "id" ? refOf() : (d.name.trim() || t("New group")) + (mode === "on" ? " · routing group" : "") }) +
         " · " + t("“· routing group” is set for every group, under the list");
     };
     name.oninput = () => { d.name = name.value; showId(); sayLabel(); };
@@ -9576,8 +9583,8 @@ function routingPage(part) {
     sayLabel();
     ed.append(el("label", "", t("In agents’ lists")), sw);
     if (idIn) {
-      idIn.oninput = () => { d.id = idIn.value; showId(); };
-      idIn.onblur = () => { d.id = idIn.value = idOf(); showId(); };
+      idIn.oninput = () => { d.id = idIn.value; showId(); sayLabel(); };
+      idIn.onblur = () => { d.id = idIn.value = idOf(); showId(); sayLabel(); };
       const iw = el("div");
       iw.append(idIn, idHint);
       ed.append(el("label", "", t("ID")), iw);

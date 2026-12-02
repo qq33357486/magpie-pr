@@ -110,11 +110,12 @@ func ServerHub(name string, direct bool) (*Result, error) {
 // another machine (a WSL distro under NAT, a computer on the LAN).
 func (l *Library) hubServerFor(t *Target) *Server {
 	base := strings.TrimRight(gatewayOf(t), "/")
-	s := &Server{Name: HubEntry, Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(t.Agent.ID)}
+	id := hubID(t) // twins share one (twins.go)
+	s := &Server{Name: HubEntry, Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(id)}
 	if k := agent.KeyAt(base); k != gateway.Token {
 		s.Headers = map[string]string{"Authorization": "Bearer " + k}
 	}
-	ss := l.hubServers(t.Agent.ID)
+	ss := l.hubServers(id)
 	s.CallTimeout = hubEntryCall(ss)
 	// the hub's tools/list waits up to gateway.HubListWait for servers
 	// still starting, which agents' own bounds for the start are under:
@@ -208,6 +209,7 @@ const (
 	hubTaken      = "taken"      // a library server is called magpie
 	hubOwn        = "own"        // the agent has an entry called magpie of its own
 	hubUnreadable = "unreadable" // its MCP file could not be read
+	hubCommands   = "commands"   // it runs only servers it starts as a command (Claude Science)
 )
 
 // hubFor is the hub's entry for t, or nil and why it isn't given one: the
@@ -232,6 +234,11 @@ func (l *Library) hubFor(t *Target, a *Applied, entries map[string]map[string]an
 // whether or not any server is ticked for it yet: reachNow asks it before
 // Turn all on gives an agent its first server.
 func (l *Library) hubWhy(t *Target, a *Applied, entries map[string]map[string]any, hs *Server) string {
+	// Claude Science keeps a remote server in its own database
+	// (science.go): every server is its own entry
+	if t.MCP.Format == fmtScience {
+		return hubCommands
+	}
 	// Claude Desktop takes a remote server only in magpie's profile,
 	// which goes when it leaves magpie's gateway: the servers it runs
 	// stay in its own file, each in its own entry
