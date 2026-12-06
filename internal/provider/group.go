@@ -256,8 +256,9 @@ type Group struct {
 	// its first content — text, reasoning or a tool call — before the next
 	// member is asked instead, nothing of it having reached the agent;
 	// FirstTokenWait waits as long as it takes, and 0 follows the default
-	// for every group (FirstTokenOr). The last one left is always waited
-	// for, and the slow one doesn't rest.
+	// for every group (FirstTokenOr). The last one left is let go once and
+	// asked again on a new connection, then waited for; the slow one
+	// doesn't rest.
 	FirstToken int `json:"firstToken,omitempty"`
 	// Patience is how many seconds more a request may be kept, once every
 	// member has failed and nothing of a reply has been sent, for the
@@ -2139,6 +2140,27 @@ func largestWindow(entries []Entry, g Group) (typed bool) {
 		}
 	}
 	return false
+}
+
+// MemberWindows are the context windows of ms, each once and smallest
+// first, as smallestWindowBy reads each: the first is the window a group
+// of them that follows its smallest member is told. A member whose window
+// isn't known adds none. ms are a group's members as membersIn has them,
+// so one switched off in the group, a model turned off and a provider off
+// are none of them: the Routing page's group editor reads a group's for
+// a group in another (GokoShiki on Discord: a 128K member switched off
+// was still the smallest it said, where the gateway told agents 256K).
+func MemberWindows(ms []Member) []int {
+	entries := providerEntries()
+	find := heldFrom("entries by", entries, entriesBy)
+	var out []int
+	for _, m := range ms {
+		if j := find(m.Provider.ID, m.Model); j >= 0 && entries[j].Context > 0 && !slices.Contains(out, entries[j].Context) {
+			out = append(out, entries[j].Context)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func smallestWindowBy(entries []Entry, find entryOf, ms []Member) (n int, typed bool) {

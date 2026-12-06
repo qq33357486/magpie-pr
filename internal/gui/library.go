@@ -73,7 +73,7 @@ func subagentModels() []subagentModel {
 			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
-			m.Note = a.User
+			m.Note = e.Provider.AccountShown(a.User)
 		}
 		if m.Group {
 			m.Note = ""
@@ -699,6 +699,54 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, v)
 	})
+	// omp's plugins, for omp and each of its profiles: switched on or off
+	// as `omp plugin enable|disable` does, installed and uninstalled by
+	// omp's own command
+	mux.HandleFunc("GET /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadOmpPlugins())
+	})
+	mux.HandleFunc("POST /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Omp, ID string
+			On      bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetOmpPlugin(in.Omp, in.ID, in.On)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/install", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, Source string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.InstallOmpPlugin(in.Omp, in.Source)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/remove", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, ID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.RemoveOmpPlugin(in.Omp, in.ID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
 	// RTK:which agents have its hook, switching one on or off, and
 	// installing rtk when the page is asked to
 	mux.HandleFunc("GET /api/library/rtk", func(rw http.ResponseWriter, r *http.Request) {
@@ -1180,6 +1228,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// address, kept with its settings, or on again as it was
 			// (swang20201 on X)
 			res, err = library.ServerOn(in.Name, in.On)
+		case "servers/forget-remote":
+			// an agent on another computer off the lists now, its servers
+			// with it, until it connects again (五斤二十一 on Discord)
+			res, err = library.ForgetRemote(in.Agent)
 		case "servers/agents-all":
 			res, err = library.EveryServerAgents(in.Agents, in.On)
 		case "servers/agents-some":
@@ -1190,6 +1242,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveServers(in.Names)
 		case "servers/import":
 			res, err = library.ImportServer(in.Name)
+		case "servers/import-some":
+			res, err = library.ImportServers(in.Names)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
 		case "servers/copy-native":
