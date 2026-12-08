@@ -414,6 +414,7 @@ var notYet = map[string]string{
 	"POST /api/groups/draft":                     W,  // group_draft.go: Smart create's draft, shown with its routing preview and saved only on Allow; `magpie group` saves one
 	"GET /api/groups/draft":                      W,  // group_draft.go: how far a Smart create draft under way has got, polled while it waits
 	"POST /api/groups/replay":                    W,  // group_draft.go: Smart create's "Try on recent requests", a draft run over the routing history; saves nothing
+	"POST /api/groups/plan":                      W,  // group_draft.go: a group editor's preview of where requests would go now under the routing picked, a dry plan; saves and moves nothing
 	"GET /api/groups/saved":                      U,  // group_savings.go: what every group saved over a period, in the sidebar, the tray panel and over the Routing groups page
 	"GET /api/groups/saved/proof":                U,  // group_savings.go: how one group's saved figure was worked out, unfolded under its row on the Routing groups page
 	"GET /api/importapps":                        P,  // importapps.go
@@ -433,6 +434,7 @@ var notYet = map[string]string{
 	"POST /api/masking/values":                   U,  // masking.go
 	"GET /api/library/bili":                      L,  // library.go
 	"GET /api/library/bili/settings":             L,  // library.go
+	"GET /api/library/ctxmode":                   L,  // library.go
 	"GET /api/library/icon":                      W,  // library.go
 	"GET /api/library/mcp-icon/{name}":           W,  // library.go
 	"GET /api/library/market/servers":            L,  // library.go
@@ -451,6 +453,7 @@ var notYet = map[string]string{
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
 	"POST /api/library/bili/update":              L,  // library.go
+	"POST /api/library/ctxmode":                  L,  // library.go
 	"POST /api/library/market/about":             L,  // library.go
 	"POST /api/library/check/market":             L,  // library.go: a market skill's check before it is added
 	"GET /api/library/check/servers":             L,  // library.go: the MCP server check's findings; no command yet
@@ -519,6 +522,7 @@ var notYet = map[string]string{
 	"POST /api/nav/fold":                         W,  // pluginpage.go: a sidebar group folded under its heading
 	"POST /api/plugin-pages/options":             W,  // pluginpage.go
 	"POST /api/plugin-pages/read":                W,  // pluginpage.go
+	"POST /api/plugin-pages/framed":              W,  // pageframed.go: whether a page's service keeps the desktop window out of its frame
 	"GET /api/plugins/agents":                    P,  // plugins.go
 	"GET /api/plugins/changes":                   P,  // plugins.go: each version's notes (plugins#1736)
 	"GET /api/plugins/git":                       P,  // plugins.go
@@ -527,6 +531,7 @@ var notYet = map[string]string{
 	"GET /api/plugins/market":                    P,  // plugins.go
 	"GET /api/plugins/npm":                       P,  // plugins.go
 	"GET /api/plugins/page":                      P,  // plugins.go
+	"GET /api/plugins/progress":                  W,  // plugins.go: how far the page's Update all has gone
 	"GET /api/plugins/search":                    P,  // plugins.go
 	"GET /api/plugins/updates":                   P,  // plugins.go
 	"POST /api/plugin-signin":                    P,  // plugins.go

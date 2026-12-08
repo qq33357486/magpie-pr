@@ -97,7 +97,7 @@ func init() {
 	// names, as the built-in does: the homes stay where they are.
 	movers["grok"] = &mover{
 		pkg:    "@magpie-community/opencode-grok-auth",
-		min:    "0.2.14", // 0.2.14: Grok Build 2's Cursor sign-in (cursor::session) is never sent as the xAI one, and its failure says how to go back (plugins#1910); the reasons for earlier mins are in this line's git history
+		min:    "0.2.16", // 0.2.16: a replayed custom_tool_call or tool search item without an id gets one made from its call_id, which Grok requires (plugins#2150); the reasons for earlier mins are in this line's git history
 		agents: []string{"grok"},
 		out: func() ([]Moving, error) {
 			var out []Moving
@@ -210,7 +210,7 @@ func init() {
 	// the plugin reads cursor-agent's token as the built-in does.
 	movers["cursor"] = &mover{
 		pkg:    "@magpie-community/opencode-cursor-auth",
-		min:    "0.2.71", // 0.2.71: a Claude Code turn whose user message is only <system-reminder> blocks after tool results stays on the same Cursor Run, the reminder folded into the last tool result, instead of starting a new Run that lost the prompt cache; and a Run left waiting on results lets go of its reservation once a later Run of the conversation has finished, so the next turn resumes from that Run's checkpoint (plugins#2062); the reasons for earlier mins are in this line's git history
+		min:    "0.2.75", // 0.2.75: the sign-in poll sends Content-Type alone, as cursor-agent does (plugins#2050, #2146); the reasons for earlier mins are in this line's git history
 		agents: []string{"cursor"},
 		out: func() ([]Moving, error) {
 			if CursorExecutable() == "" || cursorSignedOut() {

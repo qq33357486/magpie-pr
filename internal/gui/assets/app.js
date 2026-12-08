@@ -3759,7 +3759,7 @@ async function openAgentModels(a, anchor, ev) {
     for (const g of groups) {
       if (pick && !words && g.name !== pick) continue;
       const rows = g.models.filter((m) => (!onlyShown || !m.hidden || held.has(m.id)) &&
-        (!words || [m.name, m.id, gname(g), m.group].some((s) => s.toLowerCase().includes(words))));
+        (!words || hasWords([m.name, m.id, gname(g), m.group].join(" "), words)));
       if (!rows.length) continue;
       const on = g.models.filter((m) => !m.hidden).length;
       const folded = !words && !pick && shut.has(g.name);
@@ -4511,6 +4511,10 @@ async function load(again) {
     tintPanel();
     tintTitleBar();
     renderAgents();
+    // Routing savings as this state says: a focus marks it before the
+    // state read on it lands, so a change from another window came a
+    // focus late (OnurBennm on X: the tray panel's line, On, stayed away)
+    window.routingSavedShown?.();
     // the Gateway card, drawn from a providers read that came first, says
     // what holds its port from this state (#8728; the page's held hook)
     if (view === "gateway") magpie.call("gateway", "held");
@@ -4830,7 +4834,14 @@ async function confirmUpdate(u, go, b) {
 
 // ---------- picker ----------
 
+// hasWords: whether text has each of q's words, in any order (#9274)
+const hasWords = (text, q) => q.split(/\s+/).every((w) => text.toLowerCase().includes(w));
+// a query of several words finds a model each word matches, ranked under
+// one the whole query does: "mistral glm" (#9274)
 function score(q, o) {
+  return scoreWord(q, o) || (q.split(/\s+/).every((w) => scoreWord(w, o)) ? 5 : 0);
+}
+function scoreWord(q, o) {
   if (!q) return 1;
   const lv = o.value.toLowerCase(), ll = (o.label || "").toLowerCase();
   if (lv === q || ll === q) return 100;
@@ -12751,7 +12762,7 @@ function renderFallback(p) {
     sugg.replaceChildren();
     if (!open && !q.value.trim()) return;
     const f = q.value.trim().toLowerCase();
-    const hits = all.filter((x) => !draft.fallback.includes(x.id) && (x.id + " " + x.label + " " + (x.g ?? "")).toLowerCase().includes(f));
+    const hits = all.filter((x) => !draft.fallback.includes(x.id) && hasWords(x.id + " " + x.label + " " + (x.g ?? ""), f));
     for (const x of hits.slice(0, 12)) {
       const c = el("button", "mchip");
       c.append(...(x.g != null ? [svg(FAN, 12, 1.5), el("span", "", x.label), tell()] : [el("span", "", x.label)]));
@@ -15544,7 +15555,9 @@ function scrollCloses(box, e) {
   return !e.target.matches?.(".view,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
 }
 // openProtoMenu picks one of opts, or several when value is a list (ticked
-// in turn, menu kept open; live: choose after each tick).
+// in turn, menu kept open; live: choose after each tick). Several with an
+// item of go: true are chosen by that item alone, a click elsewhere
+// choosing nothing (the Library's Bring in, its agents ticked first).
 // placeMenu puts an app menu under its anchor, or over it, or where there
 // is more room, scrolling inside itself (#1437)
 function placeMenu(box, anchor, align = "left", dx = 0, at) {
@@ -15576,7 +15589,7 @@ function menuOpener(b) {
 }
 function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key speaks", cls = "", align = "left", live = false, search = "") {
   closeProtoMenu();
-  const multi = Array.isArray(value);
+  const multi = Array.isArray(value), go = multi && opts.some((o) => o.go);
   let picked = multi ? [...value] : null;
   // an item with its own ticked (true or false) is a setting beside the pick
   // a group heading (o.group, its values) is ticked when all of them are
@@ -15600,17 +15613,17 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     b.firstChild.replaceChildren(...(isOn(o.v, o) ? [svg(CHECK, 12, 1.9)] : []));
   };
   const items = opts.map((o) => {
-    const b = el("button", "pm-item" + (o.group ? " pm-group" : ""));
+    const b = el("button", "pm-item" + (o.group ? " pm-group" : o.go ? " pm-go" : ""));
     b.type = "button";
     if (o.title) b.title = o.title;
-    b.setAttribute("role", o.group || multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
+    b.setAttribute("role", o.go ? "menuitem" : o.group || multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
     const words = el("span", "pm-words");
     words.append(el("span", "pm-name", o.literalName ? o.name : t(o.name)), el("span", "pm-note", t(o.note)));
     b.append(el("span", "pm-tick"), words);
     tick(b, o);
     b.onclick = (e) => {
       e.stopPropagation();
-      if (!multi) { closeProtoMenu(); choose(o.v, e); return; }
+      if (!multi || o.go) { closeProtoMenu(); choose(o.go ? opts.map((o) => o.v).filter((v) => picked.includes(v)) : o.v, e); return; }
       if (o.group) {
         picked = isOn(o.v, o) ? picked.filter((v) => !o.group.includes(v)) : [...new Set([...picked, ...o.group])];
         items.forEach((it, i) => tick(it, opts[i]));
@@ -15659,7 +15672,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
       shown[e.key === "Home" ? 0 : shown.length - 1]?.focus();
     }
   };
-  holdMenu(box, anchor, keys, scroll, multi && !live ? () => {
+  holdMenu(box, anchor, keys, scroll, multi && !live && !go ? () => {
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null);
@@ -16248,20 +16261,6 @@ function fmtCost(t, prov) {
 }
 const tokensOf = (t) => t.input + t.output;
 
-// magpie's own requests (#1839): the ones it made by itself, not an agent —
-// a routing group's classifier, a web search, an image description — which
-// go to the same keys and accounts as the agents' and count against them,
-// told apart wherever usage is shown: a mark on magpie's rows, and how many
-// of a model's, a key's or an account's calls were its own
-function ownWhy() {
-  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
-}
-function ownBadge() {
-  const b = el("span", "own-badge", t("magpie's own"));
-  b.title = ownWhy();
-  return b;
-}
-
 // lazy: drawn only if what the panel shows changed (#3192)
 function renderQuotas(lazy) {
   renderPanelQuota(lazy);
@@ -16613,9 +16612,11 @@ function usageAcctFold(q, open) {
 // provider.InProviderOrder. The tray's Usage tab follows it too.
 function byUsageOrder(list) {
   const order = state.settings?.usageOrder || [];
-  // a Remote magpie's card, never dragged alone, where its computer's was (remoteGroups)
-  const rank = (q) => { let i = order.indexOf(q.provider); if (i < 0 && q.from) i = order.indexOf(q.provider.split("/")[0]); return i < 0 ? order.length : i; };
-  return list.map((q, i) => [q, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([q]) => q);
+  const rank = (k) => { const i = order.indexOf(k); return i < 0 ? order.length : i; };
+  // a Remote magpie's card at the earlier of its own place and its
+  // computer's card's (remoteGroups); on that card, in its own order
+  const at = (q) => q.from ? Math.min(rank(q.provider), rank(q.provider.split("/")[0])) : rank(q.provider);
+  return [...list].sort((a, b) => at(a) - at(b) || rank(a.provider) - rank(b.provider));
 }
 
 // usageHandle: a card's logo is its handle (drag, or Alt+arrows); a grip
@@ -17911,10 +17912,12 @@ function asOfText(q, short = false) {
     ? text + " · " + t("A cached window has expired; current allowance is unknown") : text;
 }
 
-// shortWindow: "5 hours" as 5h, "7 days" as 7d; any other name as it is.
+// shortWindow: "5 hours" as 5h, "7 days" as 7d, a model's own week
+// "7 days · Opus" as 7d · Opus (Yi_timeL on X: a row beside a "7d" one
+// said "7 天 · Opus"); any other name as it is.
 function shortWindow(name) {
-  const m = /^(\d+)\s*(minute|hour|day|week|month)s?$/i.exec(name || "");
-  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] : winWord(name);
+  const m = /^(\d+)\s*(minute|hour|day|week|month)s?(\s*·\s*\S.*)?$/i.exec(name || "");
+  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] + (m[3] ? " · " + m[3].replace(/^\s*·\s*/, "") : "") : winWord(name);
 }
 
 // panelWho names a card's account; a name the user gave it is their own
@@ -19004,7 +19007,7 @@ function ledMoney(v, prov) {
 }
 
 const LED_METRICS = [["tokens", "Tokens"], ["cost", "Cost"], ["calls", "Requests"]];
-const LED_SHOWN = 7; // told apart in a chart; the rest are "Other"
+const LED_SHOWN = 7; // told apart in a chart; the rest are its grey "Other"
 const allTokens = (x) => x.input + x.output + x.cache_read + x.cache_write;
 // a total's hit rate without cache_unknown; null for none (#3464)
 const cachePrompt = (x) => (x.input || 0) + (x.cache_read || 0) + (x.cache_write || 0) - (x.cache_unknown || 0);
@@ -19126,7 +19129,7 @@ function ledCategories(l, split, metric, chart) {
     while (used[s]) s = (s + 1) % LED_SHOWN;
     used[s] = x.color = `var(--c${s + 1})`;
   }
-  return { top, rest: list.slice(LED_SHOWN), list };
+  return { top, list };
 }
 // a speed's (or a first token's) point's timed ones past the colours, faint
 const ledOthers = (by, top, list, m) => Object.keys(by).filter((k) => ledValue(m, by[k]) > 0 && !top.some((c) => c.id === k))
@@ -19304,6 +19307,8 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   g.onpointerleave = () => { hot.style.display = "none"; tip.hidden = true; };
   // the ranking asks for one thing to stand out
   box.emphasize = (key) => {
+    // one folded into Other has no colour of its own: Other stands out
+    if (key != null && !segs.some((r) => r.dataset.k === key)) key = "\0other";
     for (const r of segs) {
       const dimDay = l.day && r.dataset.day !== l.day;
       const color = dimDay ? "var(--faint)" : r.dataset.color;
@@ -19319,22 +19324,22 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
 // the ranking: who the requests were of, by the metric, the most first —
 // each with its share, its other figures, and a click that lists only its
 // requests (a provider or an agent), or those of its model. picked is the
-// one the filter has picked, if any; the ones past the chart's colours are
-// left out of it and said in a line.
+// one the filter has picked, if any. Every one has a row of its own, those
+// past the chart's colours too, in the faint swatch of the chart's grey
+// Other they are counted in (connor_yang on Discord: no Other row to open).
 function drawLedRank(box, l, split, metric, picked, choose, compact) {
   // a redraw (a pick, a refresh) leaves the ranking scrolled where it was
   const kept = box.scrollTop;
   box.replaceChildren();
-  const { top, rest, list } = ledCategories(l, split, metric);
-  if (l.chartBy || ledMean(metric)) {
-    const colors = ledCategories(l.chartBy ? { by: l.chartBy } : l, split, metric, true).top;
-    for (const x of top) x.color = colors.find((c) => c.id === x.id)?.color || "var(--faint)";
-  }
+  const { top, list } = ledCategories(l, split, metric);
+  // each one's swatch is the chart's: a chart of another count (chartBy, a
+  // speed's most timed) has its own colours, and past them it is grey
+  const colors = l.chartBy || ledMean(metric) ? ledCategories(l.chartBy ? { by: l.chartBy } : l, split, metric, true).top : top;
   if (!list.length) return;
   const sum = list.reduce((a, x) => a + ledValue(metric, x), 0) || 1;
   const leader = Math.max(1, ledRankValue(metric, top[0]));
-  const one = (x, color, plain) => {
-    const b = el("button", "rk" + (plain ? " plain" : "") + (picked && picked === x.id ? " on" : ""));
+  const one = (x, color) => {
+    const b = el("button", "rk" + (picked && picked === x.id ? " on" : ""));
     b.type = "button";
     const v = ledRankValue(metric, x), gs = ledGroupSpeed(x);
     const l1 = el("div", "rk-a");
@@ -19377,21 +19382,12 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     // of those, the replies magpie ended stuck in a loop (#1858)
     if (x.loops) l2.append(" · ", Object.assign(el("span", "rk-bad rk-loop"), { textContent: t("{n} looped", { n: ledNum(x.loops) }), title: t("Replies magpie ended because the model kept repeating itself") }));
     b.append(l1, bar, l2);
-    if (!plain) b.onclick = () => choose(x);
+    b.onclick = () => choose(x);
     b.onpointerenter = () => box.chart?.emphasize?.(x.id);
     b.onpointerleave = () => box.chart?.emphasize?.(null);
     return b;
   };
-  for (const x of top) box.append(one(x, x.color));
-  if (rest.length) {
-    const tot = rest.reduce((acc, x) => {
-      for (const k of ["calls", "errors", "loops", "input", "output", "cache_read", "cache_write", "cache_unknown", "cache_unknown_calls", "cost", "credits", "credited", "timed", "ttft_ms", "decode_ms", "decode_out", "decode_n", "floor_out", "floor_ms", "floor_n", "up_bytes", "down_bytes"]) acc[k] = (acc[k] || 0) + (x[k] || 0);
-      // "Other"'s speed is the median of all their replies, not of their medians
-      if (x.rates) acc.rates = ledRatesPlus(acc.rates, x.rates);
-      return acc;
-    }, { id: "\0other", name: t("Other ({n})", { n: rest.length }) });
-    box.append(one(tot, "var(--faint)", true));
-  }
+  for (const x of list) box.append(one(x, colors.find((c) => c.id === x.id)?.color || "var(--faint)"));
   box.scrollTop = kept;
   box.onscroll = () => ledRankEdges(box);
   ledRankEdges(box);
@@ -20617,9 +20613,11 @@ function tick(label, on) {
   return [l, c];
 }
 
-// trayCardID names a Usage page card as settings.TrayUsage does: its
-// provider, and the account when there is one.
-const trayCardID = (q) => q.user ? q.provider + "|" + q.user : q.provider;
+// trayCardID names a Usage page card as settings.TrayUsages does
+// (provider.QuotaCardID): its provider, and the account when there is
+// one, or on one of a provider's keys the key's fingerprint, not its name,
+// which a rename changes and two keys can share (#9103)
+const trayCardID = (q) => q.provider + (q.key ? "|" + q.key : q.user ? "|" + q.user : "");
 // IN_USE ends the id of a card that follows the subscription's account in
 // use, the one the gateway goes to first, rather than naming one
 const IN_USE = "|*";
@@ -23835,20 +23833,35 @@ function renderCrumb(items) {
   const c = $("#crumb");
   if (!c || c.hidden) return;
   const parts = [];
+  let up = -1, to;
   if (view === "settings") parts.push($("#prefs .side-l").textContent);
   else {
     const b = $(`#nav button[data-view="${tabOf(view)}"]`);
     let gl = b?.previousElementSibling;
     while (gl && !gl.matches(".nav-gl")) gl = gl.previousElementSibling;
     if (gl) parts.push(gl.textContent);
+    // a page under another's tab follows it (Routing groups / Group
+    // gallery), and the tab's part goes back to it, as the page's own back
+    // does: scrolled down, that is gone (chen on Discord)
+    if (b && b.dataset.view !== view) up = parts.length, to = b.dataset.view;
     // a plugin's page's tab has its own title, not one translated here
     if (b) parts.push((b.querySelector("span[data-t]") || b.querySelector("span"))?.textContent || "");
-    // a page under another's tab follows it (Routing groups / Group gallery)
-    if (b && b.dataset.view !== view) parts.push(t(pageName(view)));
+    if (up >= 0) parts.push(t(pageName(view)));
   }
   const on = items.find((b) => b.classList.contains("on"));
   if (on) parts.push(on.textContent.trim().split(" · ")[0]);
-  c.replaceChildren(...parts.flatMap((p, i) => i ? [el("i", "", "/"), el(i === parts.length - 1 ? "b" : "span", "", p)] : [el(parts.length === 1 ? "b" : "span", "", p)]));
+  const part = (p, i) => {
+    if (i === up) {
+      const u = el("button", "crumb-up", p);
+      u.type = "button";
+      u.onclick = () => show(to);
+      return u;
+    }
+    return el(i === parts.length - 1 ? "b" : "span", "", p);
+  };
+  // read aloud only with a button in it: else #pageTitle says it all
+  c.ariaHidden = up < 0 ? "true" : null;
+  c.replaceChildren(...parts.flatMap((p, i) => i ? [el("i", "", "/"), part(p, i)] : [part(p, i)]));
 }
 // the gateway at the sidebar's foot, boot.js's until providers says (#3429)
 var sideGwAt = window.bootPrefs?.sideGateway;

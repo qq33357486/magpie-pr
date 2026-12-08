@@ -195,13 +195,23 @@
    one line cut short; only that card says it, and it keeps it while
    nothing else is routed. Every card, one account or a fold of several,
    has the same lines: name and figure, bar, windows, this (chen on
-   Discord). Every card keeps the line's room, said or not: shown only
-   on the card picked, it took a line from the card it came to and gave
-   one back on the card it left, request after request, and every card
-   under them moved, their wires and the magpies on them with them
-   (unscientific-9 on Discord: "the window being repeatedly stretched
-   and resized"). An open fold has none: its accounts' cards say it */
-.rt-accts li > .pick { grid-column: 2 / -1; min-width: 0; min-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+   Discord). A card not saying it has no such line: it ends under its
+   windows, as far below them as its name is from its top (chen on
+   Discord: an empty line under every card). The line comes and goes with
+   the card picked, so that card grows or shrinks by it at once, and the
+   cards under it slide there by transform (nudge in client.js, li.nudge),
+   the line fading in: unscientific-9 on Discord saw cards "repeatedly
+   stretched and resized" when they jumped. A card the line left keeps
+   its room (li.hold) until no line has moved for a while, so requests
+   coming one after another move the line, not the cards (chen: 鸟多的时候).
+   An open fold has none: its accounts' cards say it */
+.rt-accts li > .pick { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; color: var(--fg-2); font-variant-numeric: tabular-nums; animation: rtpick .18s cubic-bezier(.23, 1, .32, 1); }
+.rt-accts li > .pick:empty { display: none; }
+.rt-accts li.hold > .pick:empty { display: block; height: 16px; }
+.rt-accts li.nudge { transition: opacity .3s, border-color .3s, transform .18s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rtpick { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes rtpick-fade { from { opacity: 0; } }
+:root[data-motion="reduce"] .rt-accts li > .pick { animation-name: rtpick-fade; }
 .rt-accts li.rt-fold.open > .pick { display: none; }
 .rt-accts li.on > .pick { color: var(--fg); }
 .rt-accts .dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
@@ -338,6 +348,7 @@
   .rt-wires path.live, .rt-accts li.new, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-cap.in, .masking .pii { animation: none; }
   .rt-accts li.now .dot::after, .rt-steps li.wait::after { animation: none; }
   .rt-accts li { transition: none; }
+  .rt-accts li > .pick { animation-name: rtpick-fade; }
 }
 /* The narrow and wide layouts below go by a box's own width, as container
    queries would: client.js sets max560 on a box 560px wide or less, min1150
@@ -1559,6 +1570,27 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gsmart-try { display: grid; gap: 6px; min-width: 0; font-size: 12px; }
 .rt-gsmart-try > .rt-gtry-go { justify-self: start; margin-left: -6px; }
 .rt-gtry-hd { color: var(--muted); }
+/* a group editor's routing preview (groupPlanBox): the keys and accounts
+   in the order the routing picked tries them now, as the homepage's
+   routing diagram lists them */
+.rt-gplan { margin: 8px 0 2px; }
+.rt-gplan-list { list-style: none; margin: 0; padding: 6px 10px; display: grid; gap: 1px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-2); font-size: 12.5px; }
+.rt-gplan-list li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; }
+.rt-gplan-list li > :not(.mn, em) { flex: none; }
+.rt-gplan-list .dot { width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--faint); box-sizing: border-box; }
+.rt-gplan-list li.on .dot { border-color: var(--fg); background: var(--fg); }
+.rt-gplan-list .mn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.rt-gplan-list li.off .mn { color: var(--muted); }
+.rt-gplan-list li.off > :is(.dot, img, svg, .stack) { opacity: .5; }
+.rt-gplan-list .bar { margin-left: auto; width: 36px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.rt-gplan-list .bar > i { display: block; height: 100%; background: var(--muted); }
+.rt-gplan-list em { font-style: normal; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; flex-shrink: 1; }
+.rt-gplan-list .bar + em { margin-left: 0; }
+.rt-gplan > .hint { margin-top: 6px; }
+@media (max-width: 520px) {
+  .rt-gplan-list .bar { display: none; }
+  .rt-gplan-list .bar + em { margin-left: auto; }
+}
 .rt-gtry-sum { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .rt-gtry-sum li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; }
 .rt-gtry-sum li > :not(.mn, .n, .pc) { flex: none; }
@@ -1701,7 +1733,9 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (hover: hover) and (pointer: fine) { button.rt-gal-sub:hover { color: var(--fg); } }
 /* galFlow: a shared group played as the Routing page plays a request */
 .rt-gf { position: relative; }
-.rt-gf-stage { position: relative; display: grid; grid-template-columns: 112px 112px minmax(0, 1fr); column-gap: 44px; align-items: center; padding: 14px 2px 6px; }
+/* a rule reads with its model: the rows stop at a reading width, however
+   wide the card */
+.rt-gf-stage { position: relative; display: grid; grid-template-columns: 112px 112px minmax(0, 440px); column-gap: 44px; align-items: center; padding: 14px 2px 6px; }
 .rt-gf.narrow .rt-gf-stage { grid-template-columns: 1fr 1fr; column-gap: 28px; row-gap: 22px; }
 .rt-gf.narrow .rt-gf-rows { grid-column: 1 / -1; padding-left: 24px; }
 .rt-gf-ag { width: 26px; height: 26px; margin-bottom: 3px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -1813,9 +1847,11 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .side-foot > .sv-sidebox { order: 3; }
 /* a small card and its ×, which hides the small cards and leaves the
    Routing groups page's panel (Settings › General's Routing savings,
-   On, brings them back); with Routing savings off, nothing of it is drawn */
+   On, brings them back); with Routing savings off, nothing of it is drawn;
+   the page's panel's Hide takes each group's saving line with it, and
+   the line's own Hide this line takes the lines alone */
 .sv-box { position: relative; }
-.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero), :root[data-savings-panel="off"] .sv-hero { display: none; }
+.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero, .rt-gsave), :root[data-savings-panel="off"] :is(.sv-hero, .rt-gsave), :root[data-group-savings="off"] .rt-gsave { display: none; }
 .sv-box > .sv-side { width: 100%; }
 /* .icon's 44px on a phone's page (app.css) would cover the card: drawn
    small. Over the card's own layers */

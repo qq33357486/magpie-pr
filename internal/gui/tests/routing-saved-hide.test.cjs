@@ -14,7 +14,9 @@
 // alone (noSavingsPanel), the small cards kept, the status line says
 // where it comes back, and On in Settings brings it back too. Only while
 // the panel is open: it goes and comes back as the periods and Share do
-// when the panel folds (chen, 12-06). Every language, Chromium and WebKit.
+// when the panel folds (chen, 12-06). Each group's own saving line goes
+// with the panel, by its Hide or by Off in Settings, and isn't asked for
+// while away (chen, 12-06: "没必要"). Every language, Chromium and WebKit.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -59,13 +61,14 @@ function serve(lang, web, st, log) {
     // log.slow holds the window's first read of the settings, so what is
     // drawn before it comes from boot.js alone
     if (url.pathname === "/api/state" && log.slow) await new Promise((ok) => setTimeout(ok, log.slow));
+    if (url.pathname === "/api/state" && !url.search) log.push(["state"]);
     if (url.pathname === "/api/state") return json({ agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }], profiles: [], settings: settings() });
     if (url.pathname === "/api/settings") {
       if (r.request().method() === "POST") {
         const b = posted();
         log.push(["settings", b]);
         Object.assign(st, b);
-        if (b.noSavings === false) st.noSavingsCard = st.noSavingsPanel = false;
+        if (b.noSavings === false) st.noSavingsCard = st.noSavingsPanel = st.noGroupSavings = false;
       }
       return json(settings());
     }
@@ -74,7 +77,7 @@ function serve(lang, web, st, log) {
       log.push(["savings", b]);
       if ("on" in b) {
         st.noSavings = !b.on;
-        if (b.on) st.noSavingsCard = st.noSavingsPanel = false;
+        if (b.on) st.noSavingsCard = st.noSavingsPanel = st.noGroupSavings = false;
       }
       if ("card" in b) st.noSavingsCard = !b.card;
       if ("panel" in b) st.noSavingsPanel = !b.panel;
@@ -87,6 +90,11 @@ function serve(lang, web, st, log) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json({ models, pools: [], deciders: [], found: true, groups, templates: [] });
+    // a group's own week (savingLine)
+    if (url.pathname === "/api/groups/savings") {
+      log.push(["gsave"]);
+      return json({ mix: { cost: 1.95, alone: 8.25, member: "b/dear", calls: 2 } });
+    }
     if (url.pathname === "/api/groups/saved") {
       log.push(["saved"]);
       return json(saved(url.searchParams.get("period")));
@@ -128,6 +136,9 @@ const look = (x) => x.evaluate((b) => ({ opacity: +getComputedStyle(b).opacity, 
 const shown = (page, q) => page.evaluate((q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0), q);
 // the pointer well off every card
 const away = (page) => page.mouse.move(700, 880);
+// a group's saving line, and how often it was asked for
+const gsave = '#view-groups .rt-group[data-id="mix"] .rt-gsave';
+const gasked = (log) => log.filter(([k]) => k === "gsave").length;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const [lang, w] of Object.entries(words)) {
@@ -231,6 +242,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await hero.locator(".sv-fold").click();
       await page.waitForFunction(() => !document.querySelector("#view-groups .sv-hero").classList.contains("folded"));
       await hero.locator(".sv-big").waitFor();
+      await page.locator(gsave).waitFor({ timeout: boot });
 
       const before = log.filter(([k]) => k === "settings").length;
       await hide.click();
@@ -240,6 +252,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator("#status").textContent(), w.panel);
       assert.equal(await shown(page, ".modal"), false, "no sheet asks");
       assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone");
+      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "each group's saving line gone with it");
       // the small cards and Routing savings are kept
       assert.equal(await page.evaluate(() => [document.documentElement.dataset.savings, document.documentElement.dataset.savingsCard].join()), ",");
       assert.equal(await shown(page, "#side .sv-sidebox .sv-side"), true, "the sidebar card kept");
@@ -255,10 +268,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.reload();
       await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
       await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
+      const asked = gasked(log);
       await page.waitForTimeout(3000); // the first read's moment (saved.js waits 800ms), and the settings'
       log.slow = 0;
       assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsPanel), "off");
       assert.equal(await page.evaluate(() => window.__heroSeen), false, "the panel never drawn after a reload");
+      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "no group's saving line after a reload");
+      assert.equal(gasked(log), asked, "a group's week not asked for while away");
 
       // Settings › General's On brings it back
       await page.evaluate(() => window.show("settings"));
@@ -270,6 +286,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(st.noSavingsPanel, false);
       await page.evaluate(() => window.show("groups"));
       await hero.locator(".sv-hide").waitFor({ timeout: boot });
+      await page.locator(gsave).waitFor({ timeout: boot });
       assert.deepEqual(errors, []);
     });
   }
@@ -381,10 +398,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   // both stay away, and On in Settings brings both
   test(`${engine}: Routing savings an older × turned off stays off in both places until On`, async (t) => {
     const st = { noSavings: true };
-    const { page, errors } = await open(t, engine, { st });
+    const { page, errors, log } = await open(t, engine, { st });
     await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
     await page.waitForTimeout(1200); // the first read's moment (saved.js waits 800ms)
-    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero"]) assert.equal(await shown(page, q), false, `${q} still away`);
+    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero", "#view-groups .rt-gsave"]) assert.equal(await shown(page, q), false, `${q} still away`);
+    assert.equal(gasked(log), 0, "a group's week not asked for");
     await page.evaluate(() => window.show("settings"));
     const row = page.locator("#savingsRow");
     await row.locator(".segs").waitFor({ timeout: boot });
@@ -393,6 +411,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
     await page.evaluate(() => window.show("groups"));
     await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+    await page.locator(gsave).waitFor({ timeout: boot });
     assert.deepEqual(errors, []);
   });
 
@@ -425,6 +444,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.evaluate(() => window.show("groups"));
     await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor();
     assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+    assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "each group's saving line away too");
     await page.evaluate(() => window.show("settings"));
     await row.locator(".opt").nth(1).click();
     await page.locator("#side .sv-sidebox .sv-v").waitFor();
@@ -452,6 +472,38 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.equal(log.filter(([k]) => k === "window").length, 0, "the window isn't opened");
     assert.deepEqual(errors, []);
   });
+}
+
+// the tray panel follows Routing savings turned Off and On in the window
+// (another page: the server's settings change under it) as soon as it is
+// shown again: the state it reads on its focus is drawn when it lands,
+// not a focus later (OnurBennm on X: On, and the panel's line stayed away)
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh"]) {
+    test(`${engine} ${lang}: the tray panel's line goes with Off in the window and comes back with On`, async (t) => {
+      const st = {};
+      const { page, errors, log } = await open(t, engine, { lang, width: 380, at: "/?mode=panel", st });
+      const strip = "#view-agents > .sv-stripbox .sv-strip";
+      await page.locator(strip + " .sv-v").waitFor({ timeout: boot });
+      // shown again, as the tray opens it: a focus, the page in sight
+      const again = () => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus")); });
+      const states = () => log.filter(([k]) => k === "state").length;
+      // the window's Settings › General saved it (settingsapi.Merge)
+      st.noSavings = true;
+      await again();
+      await page.waitForFunction(() => document.documentElement.dataset.savings === "off", null, { timeout: boot });
+      assert.equal(await shown(page, strip), false, "Off: the line gone");
+      // that read done, so the next focus reads again (loadBack)
+      await page.waitForFunction(() => !loadBack.flight, null, { timeout: boot });
+      st.noSavings = false;
+      const n = states();
+      await again();
+      await page.waitForFunction(() => !document.documentElement.dataset.savings, null, { timeout: boot });
+      await page.locator(strip + " .sv-v").waitFor({ timeout: boot });
+      assert(states() > n, "the state read again");
+      assert.deepEqual(errors, []);
+    });
+  }
 }
 
 // a touch screen has no hover: the × is always there, on the card's

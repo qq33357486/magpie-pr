@@ -97,7 +97,7 @@ type spendPlan struct {
 // only key), a reset clock or the log reaching back to its start, and
 // none of what makes a window's whole never told (holdsBounds).
 func spendCandidate(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.Time, first time.Time) bool {
-	if q.Error != "" || q.From != "" || q.Balance != "" {
+	if q.Error != "" || q.From != "" || paidApart(q) {
 		return false
 	}
 	// a window counted in tokens is counted, not reckoned; one counted
@@ -141,6 +141,14 @@ func planSpends(qs []provider.SubscriptionQuota, now, first time.Time, hist func
 		at := readAtOf(q, now)
 		for j, w := range q.Windows {
 			if !spendCandidate(q, w, at, first) {
+				// a balance of its own beside its windows is why one that
+				// would be tried isn't, said as the holds say it: a key's
+				// card (ClinePass) tells no holds to say it for it
+				if bare := q; paidApart(q) {
+					if bare.Balance = ""; spendCandidate(bare, w, at, first) {
+						p.slots = append(p.slots, &spendWin{q: i, w: j, why: provider.SpendBalance})
+					}
+				}
 				continue
 			}
 			s := &spendWin{q: i, w: j, acct: q.Provider + "\x00" + strings.ToLower(q.User)}
@@ -189,15 +197,48 @@ func cycleReadings(pts []provider.QuotaPoint, w provider.QuotaWindow, at time.Ti
 			end := at.Add(time.Duration(w.ResetSecs) * time.Second)
 			p.ResetsAt = &end
 		}
+		if p.ResetsAt == nil && w.Limit > 0 && !math.IsInf(w.Limit, 0) {
+			p.Limit = w.Limit
+		}
 		out = append(out, p)
 	}
 	start := 0
 	for i := 1; i < len(out); i++ {
-		if out[i].StartsCycleAfter(out[i-1]) {
+		if out[i].StartsCycleAfter(out[i-1]) && !topUp(out[i-1], out[i]) {
 			start = i
 		}
 	}
-	return out[start:]
+	return inAmounts(out[start:])
+}
+
+// topUp is whether b, read after a, is a window with no reset given more,
+// both readings telling its whole: credits granted to a pool (a Meoo
+// account's 2,000 a day, Raccoon's 300 a day that each lapse after a
+// week, chen on Discord), not a window started again. What a credit
+// costs stays, so the readings before it are still ones to reckon from,
+// once both are told in credits (inAmounts).
+func topUp(a, b provider.QuotaPoint) bool {
+	return a.ResetsAt == nil && b.ResetsAt == nil && a.Limit > 0 && b.Limit > 0
+}
+
+// inAmounts is pts with each reading's Left a percent of the last one's
+// whole, where they tell theirs: what was left in credits, so a fall
+// across a grant that changed the whole is what was spent. A reading
+// kept before wholes were (no Limit) takes the next one's.
+func inAmounts(pts []provider.QuotaPoint) []provider.QuotaPoint {
+	n := len(pts)
+	if n == 0 || pts[n-1].Limit <= 0 {
+		return pts
+	}
+	out := slices.Clone(pts)
+	whole, now := 0.0, pts[n-1].Limit
+	for i := n - 1; i >= 0; i-- {
+		if out[i].Limit > 0 {
+			whole = out[i].Limit
+		}
+		out[i].Left = out[i].Left * whole / now
+	}
+	return out
 }
 
 // spendReadingsWhy is why pts can't be reckoned from whatever magpie
@@ -402,6 +443,10 @@ func fitSpend(pts []provider.QuotaPoint, calls []spendCall) (*provider.WindowSpe
 		}
 		fell := pts[i-1].Left - pts[i].Left
 		switch {
+		case fell < 0 && topUp(pts[i-1], pts[i]):
+			// credits granted: what was spent beside the grant is
+			// hidden in it, so the calls go with it
+			carry, carryTokens, carryN = 0, 0, 0
 		case fell > 0 && cost > 0:
 			spent += cost
 			used += fell

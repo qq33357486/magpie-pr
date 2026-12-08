@@ -16,7 +16,7 @@ func init() {
 	for _, w := range []*wbSite{wbCN, wbAI} {
 		movers[w.id] = &mover{
 			pkg:    "@magpie-community/opencode-workbuddy-auth",
-			min:    "0.2.55", // 0.2.55: a conversation goes on after magpie restarts in the bytes WorkBuddy cached: the salt its X-Conversation-ID is made with, and the system prompts sent moved or with a comma, are kept on disk instead of per run (unscientific-9 on Discord, 387,584 cached tokens before an update and 640 after; plugins#2102); the reasons for earlier mins are in this line's git history
+			min:    "0.2.63", // 0.2.63: a renewal a request makes is made under magpie's renewal lock (client.auth.lock), so two plugin hosts no longer spend one refresh token and get the sign-in revoked (12153; plugins#332, plugins#2156, #8763); the reasons for earlier mins are in this line's git history
 			agents: []string{w.id},
 			out: func() ([]Moving, error) {
 				var out []Moving
