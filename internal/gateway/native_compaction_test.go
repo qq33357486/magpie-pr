@@ -307,6 +307,11 @@ func TestNativeCompactionWriterAtItsCap(t *testing.T) {
 			t.Errorf("no %q in %s", want, body)
 		}
 	}
+	for _, not := range []string{"every account", "spare@example.com"} {
+		if strings.Contains(body, not) {
+			t.Errorf("%q in %s", not, body)
+		}
+	}
 	if calls := srv.Recent(); len(calls) == 0 || calls[0].Status != 429 || calls[0].Error != "native compaction's account at its usage cap" {
 		t.Fatalf("request log %+v", calls)
 	}
@@ -499,9 +504,7 @@ func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			// want holds words the refusal keeps; masking the address
-			// and the name is the front proxy's (TransformVetter)
-			[]string{"switched off", "on again", "the others can stay on beside it"},
+			[]string{"switched off in magpie", "switch spare@example.com on again", "the others can stay on beside it"},
 			[]string{"no longer signed in", "paused"}},
 		{"own paused", "me@example.com",
 			func(t *testing.T) {
@@ -509,8 +512,8 @@ func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			[]string{"it is paused", "on again"},
-			[]string{"no longer signed in", "switched off"}},
+			[]string{"it is paused", "turn me@example.com on again"},
+			[]string{"no longer signed in", "switched off in magpie"}},
 		{"kept from the model", "me@example.com",
 			func(t *testing.T) {
 				if err := provider.SetAccountModels("codex", "me@example.com", []string{"gpt-4.1"}); err != nil {
@@ -520,8 +523,8 @@ func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 			[]string{"set not to serve gpt-5.5: its own list of models leaves it out", "in Providers, click the model count on me@example.com's row, tick gpt-5.5 and Save, or choose All models"},
 			[]string{"no longer signed in", "switched off in magpie", "paused"}},
 		{"signed out", "gone@example.com", func(t *testing.T) {},
-			[]string{"is no longer signed in", "sign in to"},
-			[]string{"switched off", "paused"}},
+			[]string{"gone@example.com is no longer signed in to magpie", "sign in to gone@example.com again"},
+			[]string{"switched off in magpie", "paused"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			codexSignedIn(t, "spare@example.com")
@@ -538,7 +541,7 @@ func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 					t.Errorf("no %q in %s", want, body)
 				}
 			}
-			for _, not := range c.not {
+			for _, not := range append(c.not, "switched off, removed, or no longer serves", "Switch codex@") {
 				if strings.Contains(body, not) {
 					t.Errorf("%q in %s", not, body)
 				}
@@ -755,7 +758,7 @@ func TestNativeCompactionCompactJudgesItsWriter(t *testing.T) {
 		if code != 400 || seen != "" {
 			t.Fatalf("%d, the backend saw %q: %s", code, seen, body)
 		}
-		if !strings.Contains(body, "is no longer signed in") {
+		if !strings.Contains(body, "gone@example.com is no longer signed in to magpie") {
 			t.Errorf("body %s", body)
 		}
 	})
@@ -784,7 +787,7 @@ func TestNativeCompactionCompactKeepsTheKeysAccounts(t *testing.T) {
 		code          int
 		seen, says    string
 	}{
-		{"the writer is not the key's", "codex/me@example.com", 403, "", "only that account can read it"},
+		{"the writer is not the key's", "codex/me@example.com", 403, "", "sealed by biz@example.com, and only that account can read it"},
 		{"the writer is the key's", "codex/biz@example.com", 200, "acct-2", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
