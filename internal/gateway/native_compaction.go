@@ -75,7 +75,7 @@ func sealedCompactions(body []byte) []string {
 		if !slices.Contains(compactionKinds, gjsonStr(gjsonMember(it, "type"))) {
 			return true
 		}
-		if enc := gjsonStr(gjsonMember(it, "encrypted_content")); enc != "" && !strings.HasPrefix(enc, magpieCompaction) {
+		if enc := gjsonStr(gjsonMember(it, "encrypted_content")); enc != "" && !codexsummary.ForkWritten(enc) {
 			out = append(out, strings.Clone(enc))
 		}
 		return true
