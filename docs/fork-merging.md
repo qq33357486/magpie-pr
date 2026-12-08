@@ -41,7 +41,7 @@ fork 把"客户文案中文化 + 脱敏 + 断流 504"整层**退役归还上游*
 
 | 改动 | 落点 | 性质 |
 |---|---|---|
-| 生图档位/独立冷却/白名单/计价豁免/流式 | draw.go（块状）+ draw_lane.go + draw_stream.go + fork_draw_whitelist.go（fork 专属）+ usage/window_holds.go（11 行守卫） | 功能 |
+| 生图档位/独立冷却/白名单/计价豁免/流式 | draw.go（块状）+ draw_lane.go + draw_stream.go + fork_draw_whitelist.go（fork 专属）+ fork_draw_probe.go（fork 专属；drawOnAccounts 里一行钩子代替 probeOne——文本额度坐冷的 codex 号不丢、画不画由 drawLaneOrder 说了算，其余照 #1799 只留最早恢复的一个，2026-12-08）+ usage/window_holds.go（11 行守卫） | 功能 |
 | gw1: 压缩标记（防 magpie1: 落进客户 rollout） | codexsummary/fork_marks.go（专属）+ codex_backend.go 四个点（ForkMessage 读/ForkMark 双查/ForkEncrypted 写）+ native_compaction.go（ForkWritten×3：原地快路径 + 回退循环 + sealed；回归在 fork_sealed_test.go）+ sessions/codex_portable.go（portLine 三标记）+ sessions/carry_convert.go（ForkMessage）。**2026-11-09 起上游挪包：`internal/gateway/codexsummary/`→`internal/codexsummary/`、`internal/gateway/sessions/`→`internal/sessions/`（git rename 自动带走 fork 专属文件，import 随上游提交更新）** | 功能 |
 | 订阅桥 | claude_subscription.go（rewriteImageNotes + textCallSee 接线）+ claude_image_notes.go（专属） | 功能 |
 | textcalls（模型把工具调用打成文本） | textcalls.go（"[tool call " 标记）+ textcalls_magpie.go（专属） | 功能，上游 issue #2485/2486 未修 |

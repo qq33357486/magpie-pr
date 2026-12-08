@@ -1383,7 +1383,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	} else if kept != nil {
 		cs = kept
 	}
-	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
+	cs = forkDrawProbe(cs) // fork(2026-12-08): 文本额度坐冷的 codex 号留下, 其余照 probeOne(#1799) 只留最早恢复的一个, 见 fork_draw_probe.go
 	// the drawing lane's own order: the accounts whose images can draw, in
 	// turns, ahead of any whose lane is cooling — and none to ask when
 	// every lane is, the earliest back in the Retry-After
