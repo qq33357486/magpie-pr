@@ -9,7 +9,6 @@ import (
 	"maps"
 	"mime"
 	"net"
-	"net/http"
 	"path"
 	"slices"
 	"sort"
@@ -118,20 +117,29 @@ func parseChat(body []byte) (*Request, error) { return readChat(body, false) }
 // tools' outputs, and the copies of raw values a parse kept would need. A
 // plugin's request is read for its work folder on every try (tellWorkPlace),
 // and a long conversation's history was most of what that allocated (#3472).
+//
+// The body is read as a view (decodeJSONView) either way: every message's
+// content is read into strings of its own (chatParts, toolOutput,
+// stringOrText), so a copy of each raw value first was a second copy of
+// the conversation, 12 of the 25 GB readChat allocated in 2.5 hours of a
+// user's gateway. The raw values the Request keeps (keep) are copied as
+// decodeJSON would have.
 func readChat(body []byte, facts bool) (*Request, error) {
-	decode := decodeJSON
-	if facts {
-		decode = decodeJSONView
+	keep := func(raw json.RawMessage) json.RawMessage {
+		if facts || len(raw) == 0 || inHeldBody(raw) {
+			return raw
+		}
+		return bytes.Clone(raw)
 	}
 	body = liftMessageTools(body) // a request handle didn't see (#2322)
 	body = shapeChatTools(body)   // and its tools in another API's shape (#2622)
 	var c cRequest
-	if err := decode(body, &c); err != nil {
+	if err := decodeJSONView(body, &c); err != nil {
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
 	r := &Request{Model: c.Model, MaxTokens: c.MaxCompletionTokens, Temp: c.Temperature, TopP: c.TopP,
 		Stream: c.Stream, Effort: chatEffort(&c), Parallel: c.ParallelToolCalls, Fast: c.ServiceTier == "priority" || c.ServiceTier == "ultrafast", Ultrafast: c.ServiceTier == "ultrafast", Tier: c.ServiceTier,
-		CacheKey: c.PromptCacheKey, Format: openAIFormat(c.ResponseFormat), AccessPrograms: c.AccessPrograms}
+		CacheKey: c.PromptCacheKey, Format: openAIFormat(c.ResponseFormat), AccessPrograms: keep(c.AccessPrograms)}
 	if r.MaxTokens == 0 {
 		r.MaxTokens = c.MaxTokens
 	}
@@ -147,11 +155,32 @@ func readChat(body []byte, facts bool) (*Request, error) {
 	}
 	var sys []string
 	replied := false
+	if len(c.Messages) > 0 {
+		r.Messages = make([]Message, 0, len(c.Messages))
+	}
+	// The one-part messages (a tool's result, a system turn after a
+	// reply) take their part from one slab, each capped at its own, so an
+	// append to one can't write over the next: a slice of its own each
+	// was an allocation for every tool round of the conversation.
+	var slab []Part
+	one := func(p Part) []Part {
+		if len(slab) == cap(slab) {
+			n := 0
+			for _, m := range c.Messages {
+				if m.Role == "tool" || m.Role == "system" || m.Role == "developer" {
+					n++
+				}
+			}
+			slab = make([]Part, 0, max(n, 1))
+		}
+		slab = append(slab, p)
+		return slab[len(slab)-1 : len(slab) : len(slab)]
+	}
 	for _, m := range c.Messages {
 		switch m.Role {
 		case "system", "developer":
 			// a rule's system condition reads every one (systemTexts)
-			r.systemRaw = append(r.systemRaw, m.Content)
+			r.systemRaw = append(r.systemRaw, keep(m.Content))
 			if replied {
 				// One after a reply or a tool's result (ZCode's reminder
 				// on each turn and tool round) stays where it came, for
@@ -162,7 +191,7 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				// conversation, and every turn was a full cache write
 				// with no read (#7204).
 				if t := stringOrText(m.Content); t != "" {
-					r.Messages = append(r.Messages, Message{Role: m.Role, Parts: []Part{{Kind: Text, Text: t}}})
+					r.Messages = append(r.Messages, Message{Role: m.Role, Parts: one(Part{Kind: Text, Text: t})})
 				}
 				continue
 			}
@@ -183,16 +212,21 @@ func readChat(body []byte, facts bool) (*Request, error) {
 			// an earlier turn's thinking comes back in any of
 			// messageReasoning's spellings, and every upstream that
 			// thinks wants it as the thinking part
-			if think := reasoningText(map[string]json.RawMessage{
-				"reasoning_content": m.ReasoningContent,
-				"reasoning":         m.Reasoning,
-				"reasoning_text":    m.ReasoningText,
-				"reasoning_details": m.ReasoningDetails,
-			}); think != "" {
-				msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: think})
+			think := chatReasoning(m.ReasoningContent, m.Reasoning, m.ReasoningText, m.ReasoningDetails)
+			said := chatParts(m.Content)
+			sig := textSignature(m.ReasoningDetails)
+			// the turn's parts at their size at once, where three appends
+			// grew them (thinking, words, calls) twice or more a turn
+			if n := len(said) + len(m.ToolCalls) + boolInt(think != "") + boolInt(sig != ""); n > len(said) {
+				msg.Parts = make([]Part, 0, n)
+				if think != "" {
+					msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: think})
+				}
+				msg.Parts = append(msg.Parts, said...)
+			} else if len(said) > 0 {
+				msg.Parts = said // chatParts' own
 			}
-			msg.Parts = append(msg.Parts, chatParts(m.Content)...)
-			if sig := textSignature(m.ReasoningDetails); sig != "" {
+			if sig != "" {
 				// Gemini's signature on the turn's text, given in
 				// reasoning_details (textSigDetail): on the text it signed,
 				// or a text of its own when the client kept none
@@ -216,11 +250,11 @@ func readChat(body []byte, facts bool) (*Request, error) {
 		case "tool":
 			replied = true
 			if facts {
-				r.Messages = append(r.Messages, Message{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: m.ToolCallID}}})
+				r.Messages = append(r.Messages, Message{Role: "user", Parts: one(Part{Kind: ToolResult, CallID: m.ToolCallID})})
 				continue
 			}
 			out, images, audio := toolOutput(m.Content)
-			r.Messages = append(r.Messages, Message{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: m.ToolCallID, Text: out, Images: images, Audio: audio}}})
+			r.Messages = append(r.Messages, Message{Role: "user", Parts: one(Part{Kind: ToolResult, CallID: m.ToolCallID, Text: out, Images: images, Audio: audio})})
 		}
 	}
 	r.System = strings.Join(sys, "\n\n")
@@ -245,7 +279,7 @@ func readChat(body []byte, facts bool) (*Request, error) {
 		if t.Type != "" && t.Type != "function" {
 			continue
 		}
-		r.Tools = append(r.Tools, Tool{Name: t.Function.Name, Description: t.Function.Description, Schema: t.Function.Parameters, Strict: t.Function.Strict != nil && *t.Function.Strict})
+		r.Tools = append(r.Tools, Tool{Name: t.Function.Name, Description: t.Function.Description, Schema: keep(t.Function.Parameters), Strict: t.Function.Strict != nil && *t.Function.Strict})
 	}
 	var tc string
 	if decodeJSON(c.ToolChoice, &tc) == nil {
@@ -1857,9 +1891,11 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 	if ch.Error != nil {
 		code, status, said := filterRefused(data)
 		if status == 0 {
-			status = namedEventStatus(data)
+			// its code and words, not its message alone (#9421)
+			status = eventStatus(data)
 		}
-		emit(Event{Kind: KError, Text: cmp.Or(ch.Error.Message, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
+		emit(Event{Kind: KError, Text: cmp.Or(ch.Error.Message, streamErrorText(data)), Code: code, Status: status, Said: said,
+			Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 		return nil
 	}
 	if !d.started {
@@ -2055,7 +2091,7 @@ func stopFromChat(s string) string {
 		return "length"
 	case "tool_calls", "function_call":
 		return "tool"
-	case "content_filter", "sensitive": // "sensitive": Zhipu's filter
+	case "content_filter", "content-filter", "sensitive": // "sensitive": Zhipu's filter
 		return "filter"
 	}
 	return "stop"
@@ -2151,14 +2187,11 @@ func (e *chatEncoder) event(ev Event) {
 				"function": map[string]any{"arguments": ev.Text}}}}, nil, nil)
 		}
 	case KError:
-		typ := "api_error"
-		if ev.Status == http.StatusRequestEntityTooLarge && ev.Code != "context_length_exceeded" {
-			// the same type a 413 JSON body carries (writeErrorSaid)
-			typ = "request_too_large"
-		}
-		failed := map[string]any{"message": ev.Text, "type": typ}
-		if ev.Code != "" {
-			failed["code"] = ev.Code // preserve the upstream error type, including refusals
+		failed := map[string]any{"message": ev.Text, "type": streamErrorType(ev)}
+		if code := cmp.Or(ev.Code, ev.VendorCode); code != "" {
+			// preserve the upstream error type, including refusals, and
+			// the vendor's own code for any other (#9421)
+			failed["code"] = code
 		}
 		saidError(failed, ev.Said)
 		resetsSaid(failed, ev.Resets)
