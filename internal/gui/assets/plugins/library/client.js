@@ -2749,6 +2749,14 @@ magpie.plugin("library", (ctx) => {
       if (biliUpdateErr && !biliUpdating) card.append(el("p", "lib-rtk-note lib-rtk-err lib-bili-update-err", t("The upgrade failed: {why}", { why: biliUpdateErr })));
       card.append(el("p", "lib-rtk-gain", t("An agent switched on here can't also run billion-context-pi or opencode-acp.")));
       if (bili.listErr) card.append(el("p", "lib-rtk-note lib-rtk-err", t("magpie couldn't read which agents have it: {why}", { why: bili.listErr })));
+      // bili's own page, at the loopback origin of the bili that answered
+      // (#9568): a page seen from another computer would open the
+      // viewer's own loopback, so it has none
+      if (bili.panelUrl && !remotePage) {
+        const acts = el("div", "lib-acts");
+        acts.append(button(t("Open control panel"), "action lib-bili-panel", () => browse(bili.panelUrl)));
+        card.append(acts);
+      }
     } else {
       card.append(el("p", "lib-rtk-gain", biliInstalling
         ? t("Installing billion-context… this can take a minute.")
@@ -8185,6 +8193,15 @@ magpie.plugin("library", (ctx) => {
     const text = el("pre", "lib-mkttext", "…");
     if (kind === "rules") ed.append(...field(t("Only for files"), paths));
     ed.append(...field(t(kind === "rules" ? "Rule" : "Instructions"), text));
+    // the text as it reads, its markdown drawn (headings, lists, bold), with
+    // anything that looks like HTML kept as words; as written where the
+    // renderer isn't loaded
+    const shown = (s) => {
+      if (!window.pluginMarkdown) { text.textContent = s; return; }
+      const md = window.mdRender(s, { literal: true });
+      md.classList.add("lib-mkttext", "lib-mktmd");
+      text.replaceWith(md);
+    };
     const src = el("div", "mk-hint");
     src.append(el("span", "", t("From")), extLink(c.url, c.url.replace(/^https?:\/\//, "")));
     ed.append(src);
@@ -8210,8 +8227,8 @@ magpie.plugin("library", (ctx) => {
         const r = p.item.rule;
         if (r.paths?.length) paths.textContent = r.paths.join("\n");
         else paths.replaceWith(el("span", "note", t("Every conversation")));
-        text.textContent = r.body;
-      } else text.textContent = p.item.instructions.text;
+        shown(r.body);
+      } else shown(p.item.instructions.text);
     } catch (e) { text.textContent = e.message; }
   }
 
