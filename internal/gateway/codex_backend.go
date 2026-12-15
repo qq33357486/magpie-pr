@@ -95,6 +95,8 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && rest == "/models":
 		s.codexModels(w, r)
 		return
+	case r.Method == http.MethodPost && (rest == "/images/generations" || rest == "/images/edits") && s.codexDrawsWhereSet(w, r, rest, body):
+		return
 	case r.Method == http.MethodPost && (rest == "/images/generations" || rest == "/images/edits") && s.codexDrawsOnPool(w, r, rest, body):
 		return
 	case r.Method == http.MethodPost && rest == AlphaSearchPath:
@@ -182,7 +184,12 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			// Codex's own through its sign-in too (codexSubagentPick)
 			if !strings.Contains(model, "/") || provider.CodexSubagentModel() == provider.CodexSubagentLead {
 				pick := s.codexSubagentPick(r, agentOf(r), kind, model, body, true)
-				if to := s.codexFollowTo(r, agentOf(r), kind, model, body); to != "" {
+				if to, why := s.codexFollowTo(r, agentOf(r), kind, model, body); to != "" {
+					// the model asked for kept for the trace, with why it
+					// went on the conversation's instead (serve)
+					if why != "" {
+						r = withMemoryMoved(r, model, why)
+					}
 					body, model = withModel(body, to), to
 				}
 				r = withSubagentPick(r, pick)
@@ -237,10 +244,8 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			// compaction, and its sealed item goes back as it came (#1099)
 			body, compact := codexInputAs(body, true, native)
 			if compact {
-				// a compaction magpie makes goes on the model set for it
-				if to := codexCompactTo(r, model, native, s.nativeCompactionFor); to != "" {
-					body = withModel(body, to)
-				}
+				// on the model set for it, as serve puts each summary
+				// ask of a compaction (codexCompactServed)
 				s.codexCompact(w, r, body)
 				return
 			}
@@ -299,7 +304,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 				// account's usage cap as its turns are in serve: relayed
 				// past serve, a conversation's compactions went on
 				// spending a capped account to 100% (yalifesign on X)
-				if msg, back, held := s.compactCapped(on, model, body, writer != nil); held {
+				if msg, back, held := s.compactCapped(r.Context(), on, model, body, writer != nil); held {
 					if d := time.Until(back); d > 0 {
 						w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 					}
@@ -744,12 +749,12 @@ func hasSealedAgentMessage(body []byte) bool {
 }
 
 // mayBeAgentMessage says raw, an input item, holds agent_message as it is
-// or a \u escape that could write one of its characters.
+// or a \u escape that could write one of its characters (mayEscapeASCII).
 func mayBeAgentMessage(raw []byte) bool {
-	return bytes.Contains(raw, agentMessageBytes) || bytes.Contains(raw, unicodeEscape)
+	return bytes.Contains(raw, agentMessageBytes) || mayEscapeASCII(raw)
 }
 
-var agentMessageBytes, unicodeEscape = []byte("agent_message"), []byte(`\u`)
+var agentMessageBytes = []byte("agent_message")
 
 // sealedAgentItem says raw, an input item, is an agent message with a
 // native sealed payload.
@@ -965,9 +970,22 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 // (compactOn, or the account that sealed it) is held at on's usage cap,
 // as serve holds a turn there (nearCapHeld): at the cap, or short of it
 // by what a turn there is taken to spend. sealed: only on can read the
-// compaction, so the words say no other account is asked.
-func (s *Server) compactCapped(on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
+// compaction, so the words say no other account is asked. Near its cap,
+// it reads again first when turns came back that no reading is known to
+// have, as a turn does (nearCapAgain): held on them without, a compact
+// was refused at 84% of a 98% cap on turns the every-minute reading had
+// already counted (baranwang on X).
+func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
 	c := candidate{p: *on, model: model, rest: on.ID}
+	s.nearCap.check.Lock()
+	used, ahead, near := s.nearCapOf(c, time.Now())
+	s.nearCap.check.Unlock()
+	if near {
+		_, ended, back := s.lanes.out(c.who())
+		if nearCapAgain(ctx, c, used, ahead, false, ended, back > s.lanes.inReading(c.who())) {
+			s.readTold(c.who(), back)
+		}
+	}
 	now := time.Now()
 	h := s.nearCapHeld(c, now)
 	if h == nil {
@@ -1193,7 +1211,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	holdKey := ""
 	if r.Method == http.MethodPost && (rest == "/responses" || rest == "/responses/compact") {
 		holdKey = codexHoldKey(base, on)
-		if h, ok := codexHeld(holdKey, start); ok {
+		h, ok := codexHeld(holdKey, start)
+		if !ok && rest == "/responses" && base == provider.CodexBase && on == nil {
+			// the model the backend said is overloaded, past the turn's
+			// retries, rests on the one account (noteCodexOverload)
+			h, ok = codexHeld(codexOverKey(holdKey, modelOf(body0)), start)
+		}
+		if ok {
 			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, body0) {
 				// Codex's own sign-in held, and somewhere for the turn to
 				// go on to: the fallbacks answer, as they did the refusal
@@ -1257,8 +1281,18 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	// nothing yet (#1418), which Codex doesn't ask again for — is asked
 	// again of it, as the accounts loop asks its last account, the same
 	// bytes with the same sign-in, and then of the subscription's
-	// fallbacks; nobody rests for it (夜松云 on Discord)
+	// fallbacks (夜松云 on Discord). One its vendor said is overloaded
+	// past those retries rests the model on the account (restOver), and
+	// the turns after it are answered from that rest (#9333)
 	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
+	overRested := false
+	// restOver rests the model after an overload the turn ends on, once
+	restOver := func(status int, header http.Header, msg []byte) {
+		if overload && !overRested && vendorOverloaded(status, msg) {
+			overRested = true
+			noteCodexOverload(holdKey, modelOf(body0), status, header, msg)
+		}
+	}
 	streams := streamOf(body)
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
 	busyAgain := 0     // times the turn was asked again for an overload
@@ -1363,7 +1397,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			ttft, text := first.ms()
 			replyDigest := ""
 			if captureTitle && status < 400 && msg == "" && !titleReply.truncated {
-				replyDigest = titleReplyDigest(titleReply.buf.Bytes(), nil)
+				replyDigest = titleReplyDigest(titleReply.bytes(), nil)
 			}
 			prompt := promptRead() // outside the trace's lock, which reading it takes
 			sentPrompt = prompt
@@ -1515,6 +1549,8 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				return
 			}
 			copyHeaders(req.Header, r.Header)
+			// Orca's Codex as the Codex TUI, when the user asked for it
+			orcaAsTUI(req.Header)
 			if on != nil {
 				// the account's own token and id in place of the sign-in's;
 				// what Codex said it takes back stays as it said it
@@ -1534,6 +1570,12 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				req.Header.Del("Accept")
 				for _, v := range accept {
 					req.Header.Add("Accept", v)
+				}
+				// what holds for the sign-in's account alone stays with
+				// the sign-in, as in codexHeader: its plan's allowance
+				// used up, its turn's routing, its workspace residency
+				for _, k := range []string{"x-openai-codex-luna-reserve", "x-codex-turn-state", "x-openai-account-routing-override"} {
+					req.Header.Del(k)
 				}
 			}
 			if rest == "/responses" && base == provider.CodexBase {
@@ -1727,7 +1769,18 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			res.Body = io.NopCloser(bytes.NewReader(msg))
 			// its credits and resets looked at above, a 429 that names
 			// when the account is back holds it till then (codexHolds)
-			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on))
+			// (the most the user set a limit rests it: its account's, or
+			// the Codex subscription's for Codex's own sign-in, #1421)
+			var most time.Duration
+			if on != nil {
+				most = on.LimitRestMost()
+			} else if p, err := provider.Find("codex"); err == nil {
+				most = p.LimitRestMost()
+			}
+			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), most)
+			if codexBusy(res.StatusCode, msg) {
+				restOver(res.StatusCode, res.Header, msg)
+			}
 			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, body) {
 				// still too busy once asked again: the fallbacks answer
 				said := provider.APIError(msg, res.Status)
@@ -1850,6 +1903,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				}
 				continue
 			}
+			restOver(hw.failure, res.Header, hw.errBody())
 			if s.codexFallsBack(r, body) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
@@ -1913,6 +1967,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the backend's response.failed (or error event) under a 200:
 		// what it said, as serve tells a routed reply's (#4866)
 		call.Error, errType = sniff.failed, uu.ErrType
+		restOver(streamStatus(sniff.failed), res.Header, []byte(sniff.failed))
 	} else if said := codexStreamCut(res, sniff, began, r.Context()); said != "" {
 		// the stream's bytes stopped mid-reply, no failure said and no
 		// last event reached: the client still there hears it as the
@@ -1923,6 +1978,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// take the events streamError writes into its data (#2446, #2580)
 		w.Write([]byte("\n\n"))
 		streamError(w, provider.Responses, call.Model, call.Status, said)
+	}
+	if overload && call.Status < 400 && call.Error == "" {
+		// answered: an overload after this is a new spell (restOverload)
+		codexOverloadAnswered(holdKey, modelOf(body0))
 	}
 	if line := codexEndedEarly(res, sniff, call.Model, callerOf(r).agent, began, passed, readErr, writeErr, r.Context()); line != "" {
 		log.Print(line)
@@ -2545,12 +2604,16 @@ func hopHeader(k string) bool {
 // the session. Never a sign-in: the account's own goes in its place, and
 // Codex's device attestation is its own sign-in's. Nor what holds for
 // Codex's own account alone: x-openai-codex-luna-reserve, which says its
-// plan's allowance is used up (another account's may not be), and
-// x-codex-turn-state, the backend's routing of the turn for that account.
+// plan's allowance is used up (another account's may not be),
+// x-codex-turn-state, the backend's routing of the turn for that account,
+// and x-openai-account-routing-override, the data residency of its
+// workspace (codex-rs sends it for "us" and "us_cr"), which a pool
+// account's workspace may not have (#9325).
 func codexHeader(k string) bool {
 	k = strings.ToLower(k)
 	if strings.Contains(k, "authorization") || k == "x-oai-attestation" ||
-		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" {
+		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" ||
+		k == "x-openai-account-routing-override" {
 		return false
 	}
 	switch k {
@@ -2572,12 +2635,12 @@ func codexHeader(k string) bool {
 // call magpie runs for Claude Code's advisor tool "advisor". DSH marks its
 // compaction with x-deepseek-harness-compact: "compact" too.
 func callKind(h http.Header) string {
-	v := strings.TrimSpace(h.Get("x-openai-subagent"))
-	if v == "" && h.Get("x-openai-memgen-request") != "" {
+	v := strings.TrimSpace(h.Get("X-Openai-Subagent"))
+	if v == "" && h.Get("X-Openai-Memgen-Request") != "" {
 		v = "memgen"
 	}
 	if v == "" {
-		v = threadSource(h.Get("x-codex-turn-metadata"))
+		v = threadSource(h.Get("X-Codex-Turn-Metadata"))
 	}
 	if v == "" && dshCompacts(h) {
 		v = KindCompact // DSH's compaction of its context
@@ -2597,7 +2660,13 @@ func callKind(h http.Header) string {
 	if v == "" && h.Get("User-Agent") == ReviewAgent {
 		v = usage.KindGroupReview
 	}
-	if v == "" && h.Get("x-openai-codex-luna-reserve") != "" {
+	if v == "" && h.Get("User-Agent") == TranslateAgent {
+		v = usage.KindTranslate // the listings' translation (internal/gui)
+	}
+	if v == "" && h.Get("User-Agent") == GroupDraftAgent {
+		v = usage.KindGroupDraft // a routing group drafted (internal/gui)
+	}
+	if v == "" && h.Get("X-Openai-Codex-Luna-Reserve") != "" {
 		v = "luna_reserve"
 	}
 	if len(v) > 40 {
@@ -2760,6 +2829,7 @@ func (s *Server) askCodexList(rctx context.Context, h http.Header, query string,
 		return
 	}
 	copyHeaders(req.Header, h)
+	orcaAsTUI(req.Header)
 	// the whole list, shared by every caller, whatever one of them had
 	for _, k := range []string{"Accept-Encoding", "If-None-Match", "If-Modified-Since"} {
 		req.Header.Del(k)
@@ -2874,7 +2944,9 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 			own = append(own, e)
 		}
 	}
-	all := codexMerged(own, cached)
+	// audio said only to a Codex that knows the word, by the version it
+	// asks as (codexcat.TakesAudio)
+	all := codexMerged(own, cached, codexcat.TakesAudio(r.URL.Query().Get("client_version")))
 	// the list is the backend's and magpie's, and so is its ETag
 	w.Header().Set("ETag", codexcat.WithTag(etag, codexListTag()))
 	writeJSON(w, 200, map[string]any{"models": all})
@@ -2884,7 +2956,9 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 // own, the backend's entries (cached when they are Codex's last list, not
 // the backend's answer), as the user narrowed and set them on the codex
 // provider, with magpie's models after them. The entries are written into.
-func codexMerged(own []any, cached bool) []any {
+// audio says the Codex reading it knows "audio" as an input kind
+// (codexcat.TakesAudio).
+func codexMerged(own []any, cached, audio bool) []any {
 	defer provider.Hold()()
 	// the slugs the sign-in's list has, before the user's narrowing: a
 	// ChatGPT account's model it lacks is listed by magpie's id after it
@@ -2901,6 +2975,9 @@ func codexMerged(own []any, cached bool) []any {
 	// them (#674); a cached entry, which keeps what magpie handed Codex
 	// last, takes the account's own list's back when none is set
 	window, capAt := provider.CodexNativeWindow(cached), settings.Shared().ContextCap
+	// and the thresholds the user set there, which Codex compacts at
+	// within that window
+	compact := provider.CodexNativeCompact()
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
@@ -2913,6 +2990,7 @@ func codexMerged(own []any, cached bool) []any {
 				// holds (settings.ContextCap)
 				codexcat.Cap(o, capAt)
 			}
+			codexcat.Compacts(o, compact(slug), cached)
 		}
 	}
 	// The backend lists every model the ChatGPT account can reach. When the
@@ -3018,7 +3096,7 @@ func codexMerged(own []any, cached bool) []any {
 			mine[m.ID] = true
 		}
 	}
-	all := append(own, codexcat.Entries(ms, len(own)+100)...)
+	all := append(own, codexcat.EntriesAudio(ms, len(own)+100, audio)...)
 	if at, ok := provider.CodexOrder(); ok {
 		codexcat.Order(all, at)
 	}
@@ -4025,11 +4103,12 @@ var keepsSeal = map[string]bool{`"reasoning"`: true, `"compaction"`: true, `"com
 // as the system ones they are (developerItemsAsSystem) — Codex's own turns
 // keep the role, which a relay may be checking them by (#350, #1758).
 // A relay that checks it is Codex's turned the lot away ("invalid codex
-// request", #292), and Copilot the include (echo_ts). OpenAI's API and the
-// ChatGPT backend get it as it came; so does anything else, byte for byte,
-// when none of them is in it.
+// request", #292), and Copilot the include (echo_ts). OpenAI's API, the
+// ChatGPT backend and another magpie (for non-compaction turns: the remote
+// magpie runs forVendor against its own upstream, #10256) get it as it came;
+// so does anything else, byte for byte, when none of them is in it.
 func forVendor(p provider.Provider, body []byte, compaction bool) []byte {
-	if p.Account != nil && p.Account.Agent == "codex" || strings.HasSuffix(p.VendorHost(), "openai.com") {
+	if p.Account != nil && p.Account.Agent == "codex" || strings.HasSuffix(p.VendorHost(), "openai.com") || !compaction && p.IsRemoteMagpie() {
 		return body
 	}
 	if compaction {
@@ -4644,7 +4723,7 @@ func inputKindRefused(rec *recorder, err error) bool {
 	return inputKindWords.Match(rec.body.Bytes())
 }
 
-var inputKindWords = lazyre.New(`(?i)unsupported[ _]input[ _]item|unknown item type|invalid value:\s*'[^']+'\.?\s*supported values are:\s*(?:'[^']+'\s*,\s*)*(?:and\s+)?'message'`)
+var inputKindWords = lazyre.New(`(?i)unsupported[ _]input[ _]item|unknown item type|input items? of type\s+['"][^'"]+['"]\s+(?:is|are)\s+not supported|invalid value:\s*'[^']+'\.?\s*supported values are:\s*(?:'[^']+'\s*,\s*)*(?:and\s+)?'message'`)
 
 // compactFailure names who answered a summary request with a failure — the
 // provider, the model and the provider's base URL — and what it said.

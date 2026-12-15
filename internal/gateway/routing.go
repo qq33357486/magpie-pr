@@ -141,8 +141,9 @@ func plainUnavailable(c candidate, status int, body []byte) bool {
 	default:
 		return false
 	}
+	_, refused := policyRefusal(body)
 	return failureOf(c, status, body) == failOther && !vendorOverloaded(status, body) &&
-		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) &&
+		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) && !refused &&
 		!bodyHas(body, didNotStream) && !unansweredWords.Match(body) && refusalWords(status, body) != ""
 }
 
@@ -372,16 +373,10 @@ func creditBackoff(id string, header http.Header, body []byte, now time.Time) (d
 	return creditLadder[min(n, len(creditLadder))-1], "credit", n, true
 }
 
-// pointsSpent: AStudio's (iFlytek Astron Studio) 429 for an account
-// whose points are spent, "Astron points exhausted" (煮酒 on Discord: on
-// DeepSeek, GLM-5.2 and Auto, which spend 通用积分). It names no credit or
-// quota, so it read as a rate limit: the account was asked again and
-// again, the request held for the provider's patience, and the agent told
-// it was rate limited. Points are the account's money, as a wallet's
-// balance is (creditWords, brokeWords). Only Astron's words: "points
-// exhausted" alone is also a rate limiter's (rate-limiter-flexible counts
-// requests as points), which a moment does mend.
-const pointsSpent = `\bastron points exhausted\b`
+// pointsSpent: AStudio's 429 for an account whose points are spent,
+// "Astron points exhausted": the account's money, as a wallet's balance is
+// (creditWords, brokeWords). provider.PointsSpent owns the words.
+const pointsSpent = provider.PointsSpent
 
 // allowanceSpent: words saying an allowance is used up, in either order
 // ("You've used this period's free allowance", "allowance exhausted"),
@@ -419,6 +414,19 @@ var (
 	// quarter of an hour rather than a minute (#153).
 	// "Frequency limit" is the English of 频率 (zoecats on Discord).
 	rateWords = lazyre.New(`(?i)rate.?limit|frequency.?limit|too many requests|per.?(second|sec|minute|min)\b|\b[rt]pm\b|频率|太频繁|过于频繁|速率`)
+	// concurrentWords: an upstream's refusal for too many requests in flight
+	// at once, not a plan's usage window spent. Kimi Code answers 403
+	// access_terminated_error "You've reached your concurrent request limit.
+	// Please wait for your ongoing requests to finish and try again.", whose
+	// "reached your … limit" matched usedUpWords and rested the account for
+	// quotaRest (15 minutes) instead of retrying or failing over as a rate
+	// limit once an in-flight request finishes.
+	concurrentWords = lazyre.New(`(?i)concurrent.?(?:requests?|calls?|connections?).?limit|concurrency.?limit|too many concurrent|并发(?:请求|数)?(?:过多|过高|超限|达到上限|限制)`)
+	// concurrentLongWords: explicit quota or longer-window phrases beside a
+	// refusal that mean a plan window rather than an in-flight concurrency
+	// cap (without "(?:hit|reached) your .*limit", which concurrent request
+	// limit messages themselves contain).
+	concurrentLongWords = lazyre.New(`(?i)usage.?limit|limit.{0,24}resets|per.?(hour|day|week|month)|\bhours?\b|hourly|daily|weekly|monthly|\b[rt]p[dh]\b|quota|allowance|额度|用量|套餐|限额已用完|小时|每天|每日|每周|每月`)
 	// plannedWords: a 429 that says the plan's own allowance is used, rate
 	// words or not — a day's free requests, say, or a sub2api key's own
 	// 5-hour, day or 7-day limit ("api key 7天限额已用完", sent as
@@ -565,6 +573,10 @@ const (
 	// asked again with the request's images described (refuseSight), or
 	// with a tool's or an earlier turn's omitted, or the next is asked
 	failSight = "sight"
+	// failToolImages: the model turned away an image in a tool's output
+	// (toolImageRefused), and is asked again with the tool's images in a
+	// user turn after it (refuseToolImages)
+	failToolImages = "toolimages"
 	// failUpdate: the upstream turned away the configuration_update items
 	// a changed effort went as (#617), and the request is sent again
 	// without them
@@ -773,6 +785,11 @@ func failure(status int, body []byte) string {
 		// in words too (resetsDated): Token Harbor's "period starts on 8 Dec
 		// 2026 at 12:56 UTC" read as a minute's rate limit (Boss_Xiaoyin)
 		return failQuota
+	case concurrentLimit(status, body):
+		// too many requests in flight at once (such as Kimi Code's 403
+		// access_terminated_error "You've reached your concurrent request
+		// limit…"): transient like a rate limit, not a plan's quota spent
+		return failRate
 	case status == 429 && minuteRate(body):
 		// a limit per minute, whatever it calls itself: back in a
 		// minute, not a plan used up (minuteWords)
@@ -794,6 +811,19 @@ func failure(status int, body []byte) string {
 		return failRate
 	}
 	return failOther
+}
+
+// concurrentLimit says a 403 or 429 refusal is a concurrency cap on
+// in-flight requests (concurrentWords), not a longer usage window or a
+// spent balance.
+func concurrentLimit(status int, body []byte) bool {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return false
+	}
+	w := urlWords.ReplaceAll(wordsOf(body), nil)
+	return concurrentWords.Match(w) && !creditWords.Match(w) && !brokeWords.Match(w) &&
+		!resetsWhen.Match(w) && !zhipuResets.Match(w) && !resetsDated.Match(w) &&
+		!concurrentLongWords.Match(w)
 }
 
 // minuteRate says a 429's words name a limit per minute or less
@@ -1251,14 +1281,18 @@ func eased(agent, user string, room func(model string) bool) {
 	defer restingUntil.Unlock()
 	now := time.Now()
 	for k, r := range restingUntil.note {
-		if r.agent != agent || !strings.EqualFold(r.user, user) || !(r.Why == failQuota || r.Why == failCredit && agent == "codex") || r.By != "resets" && r.By != "retry-after" {
-			continue
-		}
-		if !room(r.Model) {
+		if !easedAsks(r, agent, user) || !room(r.Model) {
 			continue
 		}
 		askOnRenewalLocked(k, r, now)
 	}
+}
+
+// easedAsks is whether r is a rest of user of agent that an eased reading
+// with room for its model asks again: out of quota (or a ChatGPT
+// account's credit), till a time the vendor gave.
+func easedAsks(r Rest, agent, user string) bool {
+	return r.agent == agent && strings.EqualFold(r.user, user) && (r.Why == failQuota || r.Why == failCredit && agent == "codex") && (r.By == "resets" || r.By == "retry-after")
 }
 
 // restarted lifts what a reading's word alone may not: the rests the
@@ -1939,9 +1973,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	now := time.Now()
 	d := fallbackCooldown
 	why := failureOf(c, status, body)
-	if imageSizeLimitRefused(status, body) {
-		// The provider is fine for smaller images; only this request's image
-		// exceeds its limit, so a group may try a sibling without cooling it.
+	if imageLimitRefused(status, body) {
+		// The provider is fine for smaller or fewer images (#7870, #10284);
+		// only this request exceeds its cap, so a group may try a sibling
+		// without cooling it.
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
 	if why == failOther && azureSuspended(c, status) {
@@ -2035,11 +2070,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// none is set aside and the failure counts nowhere
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
-	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusUnprocessableEntity {
-		// a 403 too: Factory's usage policy check refuses at 403
-		// (content_policy_rejected), which failureOf alone reads as the
-		// account's; and a 422, NVIDIA NIM's content safety screening
-		// (nimScreened)
+	if status >= http.StatusBadRequest {
+		// 400, 403 (Factory's content_policy_rejected), 422 (NVIDIA NIM's
+		// content safety screening), 451, or a 502 wrapping Anthropic's
+		// safeguards refusal (#10216): read from the vendor's error object
 		if _, ok := policyRefusal(body); ok {
 			// the safety filter refused the request's content (#3274:
 			// Codex's 400 cyber_policy), read from the vendor's error
@@ -2152,7 +2186,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			d, r.By, r.Failures, guessed = creditBackoff(id, header, body, now)
 		}
 	case failQuota:
-		if c.onCredits() {
+		// a plugin's account refused so again once that moment is over
+		// (creditsRefusedAgain) rests as one with no credits, below
+		again := c.creditsRefusedAgain(now)
+		if c.onCredits() && !again {
 			// a Codex account that holds credits refused as out of its
 			// allowance: at the moment a window is used up ChatGPT may
 			// turn a turn away before it spends the credits, and the next
@@ -2162,6 +2199,12 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// after a moment instead, and the reading asked for again
 			// below tells whether it still holds them
 			d, r.By = fallbackCooldown, "credits"
+			if t := c.creditsStanding(now); !t.IsZero() {
+				// a plugin's account asked while that moment stands (the
+				// last one left) keeps its end: moved on by each
+				// refusal, it would never be over (creditsRefusedAgain)
+				d = t.Sub(now)
+			}
 			break
 		}
 		// out of quota is out until the quota comes back: when the refusal
@@ -2188,6 +2231,8 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		} else if w := resetsNoted(header, now); w > 0 {
 			d, r.By = w, "resets"
 		} else if t := c.full(now); !t.IsZero() {
+			d, r.By = t.Sub(now), "window"
+		} else if t := c.creditsWindow(again, now); !t.IsZero() {
 			d, r.By = t.Sub(now), "window"
 		} else if w := retryAfter(header, now); w > 0 && (w < longestWait || own <= w) {
 			// a "try again in" cut to the longest wait asked for longer
@@ -2363,6 +2408,13 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		}
 	} else if a == nil && why != failOther && why != failVerify && why != failRestricted && why != failSuspended {
 		staleKeyAllowance(c.p) // a key that reads its windows, too
+	}
+	if most := c.p.LimitRestMost(); most > 0 && d > most && (why == failQuota || why == failCredit || why == failRate || r.By == "window") {
+		// the user set the most a limit rests it (provider.LimitRestCap,
+		// #1421, LoneFireBlossom): a time the vendor named, a window read
+		// full or magpie's own guess, each held to it. A key refused, a
+		// model not served or a failure that keeps on is as before
+		d = most
 	}
 	r.Until = onWall(now.Add(d))
 	if a := c.p.Account; a != nil {
@@ -2824,21 +2876,33 @@ func restOverload(c candidate, header http.Header, now time.Time) (time.Duration
 	prev, resting := restOf(id)
 	routed.Lock()
 	run := routed.overloads[id]
+	overloadStep(&run, resting && prev.By == "overloaded", now)
+	routed.overloads[id] = run
+	routed.Unlock()
+	return overloadRestFor(run, header, now), "overloaded", run.n
+}
+
+// overloadStep moves run, a model's overloads in a row on one account,
+// on by an overload at now: a new spell after overloadForget, the same
+// step while it still rests for one (resting), one step up otherwise.
+func overloadStep(run *slowRun, resting bool, now time.Time) {
 	if now.Sub(run.at) >= overloadForget {
 		run.n = 0
 	}
-	if !resting || prev.By != "overloaded" || run.n == 0 {
+	if !resting || run.n == 0 {
 		run.n++
 	}
 	run.at = now
-	routed.overloads[id] = run
-	routed.Unlock()
+}
+
+// overloadRestFor is how long run's step rests the model (restOverload).
+func overloadRestFor(run slowRun, header http.Header, now time.Time) time.Duration {
 	d := min(overloadRest()<<min(run.n-1, 10), 20*overloadRest())
 	d = time.Duration(float64(d) * overloadJitter())
 	if w := retryAfter(header, now); w > d {
 		d = min(w, overloadRestMost)
 	}
-	return d, "overloaded", run.n
+	return d
 }
 
 // overloadRest is the first rest of a model its vendor said is
@@ -2983,9 +3047,80 @@ func (c candidate) onCredits() bool {
 // again at once: a Codex account on its credits (onCredits) that the
 // vendor said is out of its allowance. At the moment a window is used
 // up ChatGPT may refuse the turn before it goes on to the credits; the
-// next request is answered on them.
+// next request is answered on them. A plugin's account held past that
+// moment (creditsHeld) is not.
 func creditsAgain(c candidate, status int, body []byte) bool {
-	return status == http.StatusTooManyRequests && failure(status, body) == failQuota && c.onCredits()
+	return status == http.StatusTooManyRequests && failure(status, body) == failQuota && c.onCredits() && !c.creditsHeld(time.Now())
+}
+
+// creditsRefusedAgain: c is a plugin's account on its credits (onCredits)
+// refused out of quota once more after the moment's rest the last such
+// refusal took ("credits") is over, with no answer between (clearRest
+// drops that rest's note). ChatGPT answers the next turn on the credits;
+// a plugin's vendor may keep refusing till the window renews, with
+// credits held: the user turned its auto-deduct off, or the credits
+// don't pay for the model (#9534). Asked every minute, it was refused
+// every minute till then. Read under the rest's id, the model's for a
+// refusal that names it, as for the account's.
+func (c candidate) creditsRefusedAgain(now time.Time) bool {
+	if c.p.Account == nil || !strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:") || !c.onCredits() {
+		return false
+	}
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	for _, id := range []string{c.restKey(), c.restID()} {
+		r, ok := restingUntil.note[id]
+		until, had := restingUntil.m[id]
+		if ok && had && r.Why == failQuota && r.By == "credits" && !now.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+// creditsStanding is when the moment's rest ("credits") of c, a plugin's
+// account, ends while it still stands; zero otherwise.
+func (c candidate) creditsStanding(now time.Time) time.Time {
+	if c.p.Account == nil || !strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:") {
+		return time.Time{}
+	}
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	for _, id := range []string{c.restKey(), c.restID()} {
+		r, ok := restingUntil.note[id]
+		if until, had := restingUntil.m[id]; ok && had && r.Why == failQuota && r.By == "credits" && now.Before(until) {
+			return until
+		}
+	}
+	return time.Time{}
+}
+
+// creditsWindow is, for a plugin's account refused on its credits again
+// (creditsRefusedAgain, again), when the window its last reading has
+// used up for the model renews, read as for an account with no credits:
+// full is zero for one on them. Zero otherwise.
+func (c candidate) creditsWindow(again bool, now time.Time) time.Time {
+	if !again {
+		return time.Time{}
+	}
+	a, _ := c.allowance()
+	return a.Full(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now)
+}
+
+// creditsHeld: c is a plugin's account on its credits resting out of
+// quota for longer than a moment (creditsRefusedAgain's rest): asked all
+// the same, as the last one left, its refusal is not asked again at once
+// (creditsAgain), as the vendor refuses it till then.
+func (c candidate) creditsHeld(now time.Time) bool {
+	if c.p.Account == nil || !strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:") {
+		return false
+	}
+	for _, id := range []string{c.restKey(), c.restID()} {
+		if r, ok := restOf(id); ok && r.Why == failQuota && r.By != "credits" && now.Before(r.Until) {
+			return true
+		}
+	}
+	return false
 }
 
 // spendsCredits is onCredits for the account of p, whose allowance is a:
@@ -3320,6 +3455,16 @@ type seatPrice struct {
 	peak           bool
 }
 
+func seatPriceOf(c candidate, set settings.Settings, at time.Time) (seatPrice, bool) {
+	pr, ok := c.p.PriceAt(set, c.model, at)
+	if !ok {
+		return seatPrice{}, false
+	}
+	peak := pr.Peak.At(at)
+	pr = pr.In(at)
+	return seatPrice{in: pr.Input, out: pr.Output, cache: pr.CacheRead, peak: peak}, true
+}
+
 type allowanceKey struct {
 	rest, model string
 }
@@ -3331,8 +3476,10 @@ func (c candidate) allowanceKey() allowanceKey {
 type left struct {
 	used float64
 	// freePlan: a Remote magpie's member whose card is of an account
-	// signed in to a free plan there (provider.RemoteSeat); this
-	// magpie's own accounts are told by Account.Plan
+	// signed in to a free plan there (provider.RemoteSeat), or any
+	// account holding free quota not used up, on whatever plan
+	// (provider.Allowance.FreeLeft); this magpie's own accounts' plans
+	// are told by Account.Plan
 	freePlan bool
 	// weekLow: used is at lowShare or more for its budget windows alone,
 	// no rate cap of it near full (Allowance.CapUsed, routes.Seat.WeekLow)
@@ -3505,7 +3652,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 				// provider's in the same unit (routes.Seat.LeftIn)
 				l.bal, l.balUnit, l.balIn = b, bu, whose+"\x00"+bu
 			}
-			l.freePlan = free
+			l.freePlan = free || a.FreeLeft(m)
 			wg.lefts[c.allowanceKey()] = l
 		}
 	}
@@ -3587,14 +3734,12 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		set, at := settings.Shared(), priceClock()
 		wg.price = map[string]seatPrice{}
 		for i, c := range cs {
-			pr, ok := c.p.PriceAt(set, c.model, at)
+			pr, ok := seatPriceOf(c, set, at)
 			if !ok {
 				continue
 			}
-			peak := pr.Peak.At(at)
-			pr = pr.In(at)
-			seats[i].Priced, seats[i].Cost, seats[i].CacheCost = true, pr.Input+pr.Output, pr.CacheRead
-			wg.price[c.restID()] = seatPrice{in: pr.Input, out: pr.Output, cache: pr.CacheRead, peak: peak}
+			seats[i].Priced, seats[i].Cost, seats[i].CacheCost = true, pr.in+pr.out, pr.cache
+			wg.price[c.restID()] = pr
 		}
 	}
 	if st.ByWindow {
@@ -3622,7 +3767,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		// candidate says so, for affinity to take it back (speedKept)
 		if counted, probed := routes.Probing(seats, order); counted {
 			for i := range out {
-				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed})
+				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed, lead: probed && i == 0})
 			}
 		}
 	}
