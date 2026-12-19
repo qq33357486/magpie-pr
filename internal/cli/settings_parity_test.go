@@ -468,6 +468,7 @@ var notYet = map[string]string{
 	"POST /api/local-hosts":                      S2, // localhosts.go
 	"GET /api/masking/record":                    U,  // masking.go
 	"GET /api/masking/records":                   U,  // masking.go
+	"GET /api/masking/seen":                      U,  // masking.go
 	"GET /api/masking/sent":                      U,  // masking.go
 	"GET /api/masking/summary":                   U,  // masking.go
 	"GET /api/masking/value":                     U,  // masking.go
@@ -674,6 +675,7 @@ var notYet = map[string]string{
 	"GET /api/usage/heatmap":                     U,  // usage.go
 	"GET /api/usage/mcp":                         U,  // usage.go: the Library MCP page's calls by server
 	"GET /api/usage/quotas/history/holds":        U,  // usage.go
+	"GET /api/usage/recap":                       U,  // usage.go: the Overview's year in review
 	"GET /api/usage/requests":                    U,  // usage.go
 	"GET /api/usage/requests/content":            U,  // usage.go
 	"GET /api/usage/spendcaps":                   U,  // usage.go: the tray panel's spend caps and budgets in one list; `magpie provider budget <id>` and `magpie provider spend-cap <id>` say each provider's

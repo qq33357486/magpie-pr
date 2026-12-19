@@ -1360,9 +1360,11 @@ function renderUsage() {
     readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
+    $("#usageRecap").hidden = true;
     return;
   }
   stats.classList.remove("empty");
+  recapButton();
   const tile = (n, label, sub, title) => {
     const t = el("div", "kpi");
     if (title) t.title = title;
@@ -1625,6 +1627,21 @@ function renderUsage() {
   // the account cards say how many of this period's requests were
   // magpie's own (ownLine), which they could only once the summary came
   if (quotas && (u.accounts?.some((g) => g.own?.calls) || $("#subscriptionUsage .quota-own"))) renderQuotas();
+}
+
+// recapButton shows the Overview's way to its year in review (0x0717_ on
+// X), the sheet recap.js draws, imported the first time it is pressed
+let recapAsked = null;
+function recapButton() {
+  const b = $("#usageRecap");
+  const d = new Date();
+  b.textContent = t("{year} in review", { year: d.getMonth() === 0 ? d.getFullYear() - 1 : d.getFullYear() });
+  b.hidden = false;
+  b.onclick = (e) => {
+    e.stopPropagation();
+    recapAsked ||= import(new URL("plugins/usage/recap.js", document.baseURI).href).catch((err) => { recapAsked = null; throw err; });
+    recapAsked.then(() => window.usageRecap.open(b), statusErr);
+  };
 }
 
 // clearUsage clears the Usage page's figures, after the reader confirms:
@@ -3047,6 +3064,23 @@ function ledTierText(r) {
   return parts.join(" · ");
 }
 
+// ledFast: "ultra" for a call that went out Ultrafast, "fast" for one sent
+// Fast (OpenAI's priority, Claude's speed fast), by its tier sent or the
+// one its reply named; "" otherwise. A fast tier only asked for is not
+// one sent: the upstream turned it away (#8107)
+const LED_FAST = { priority: "fast", fast: "fast", ultrafast: "ultra" };
+const ledFast = (r) => [r.tier_sent, r.tier_served].includes("ultrafast") ? "ultra" : LED_FAST[r.tier_sent] || LED_FAST[r.tier_served] || "";
+// ledFastAfter: a request row's model with the bolt after it (fastTag,
+// app.js) for a call sent fast, two for Ultrafast (Moer on Discord); the
+// name gives way to an ellipsis, never the bolt. cls marks the copy that
+// shows only while its column stands in for the Sent one
+function ledFastAfter(model, fast, cls = "") {
+  if (!fast) return model;
+  const box = el("span", "led-fast" + cls);
+  box.append(typeof model === "string" ? el("span", "led-fast-m", model) : model, fastTag(fast === "ultra"));
+  return box;
+}
+
 // ledShown: the account or key a request went out on, by the name it has
 // now (shownOf, app.js): a row keeps the vendor's user, or the key's id
 // and its name then; agy's own call by the sign-in magpie switched it to
@@ -3212,7 +3246,7 @@ function ledDetail(r) {
   // before they were kept has only the whole
   if (r.ttft_ms && r.sent_ms) {
     const split = r.own_ms != null;
-    // of magpie's own, what went on masking it (Settings → Privacy)
+    // of magpie's own, what went on masking it (Settings → Privacy & Security)
     const masking = split && r.masking_ms > 0 ? Math.min(r.masking_ms, r.own_ms) : 0;
     if (masking) add("Masking", ledTook(masking));
     add("In magpie", ledTook((split ? r.own_ms : r.sent_ms) - masking));
@@ -3311,7 +3345,7 @@ const LED_WHY = {
   session: "No session was named with this request, so its session file can't be found",
   // the agents whose files say what was said in each request, as the server names them
   agent: "magpie reads what was said in a request from the session files of {agents}",
-  off: "Reading this agent's session files is turned off in Settings › Privacy",
+  off: "Reading this agent's session files is turned off in Settings › Privacy & Security",
   missing: "This request isn't in the agent's session files: they may be deleted, moved, or not written yet",
   read: "The session file couldn't be read",
 };
@@ -4031,14 +4065,19 @@ function drawLedTrend() {
     if (ledSplit === "modelAt") {
       // provider/model: both filters, the provider's id has no "/"
       const q = $("#ledQ"), cut = x.id.indexOf("/"), off = picked === x.id;
-      const prov = x.id.slice(0, cut), keepProv = !!ledProvider && !ledLent.has("provider") && ledProvider === prov;
+      const prov = x.id.slice(0, cut), mod = x.id.slice(cut + 1);
+      const keepProv = !!ledProvider && !ledLent.has("provider") && ledProvider === prov;
+      const keepModel = !!ledModel && !ledLent.has("model") && ledModel === mod;
+      if (keepProv && keepModel) return;
       if (!keepProv) {
         ledProvider = off ? "" : prov;
         ledLent.add("provider");
       }
-      ledModel = off ? "" : x.id.slice(cut + 1);
-      ledQuery = ledModel; q.value = ledQuery;
-      ledLent.add("model");
+      if (!keepModel) {
+        ledModel = off ? "" : mod;
+        ledQuery = ledModel; q.value = ledQuery;
+        ledLent.add("model");
+      }
     } else if (ledSplit === "provider") { ledProvider = ledProvider === x.id ? "" : x.id; ledLent.add("provider"); }
     else if (ledSplit === "agent") { ledAgent = ledAgent === x.id ? "" : x.id; ledLent.add("agent"); }
     else if (ledSplit === "callerKey") { ledCallerKey = ledCallerKey === x.id ? "" : x.id; ledLent.add("callerKey"); }
@@ -4372,7 +4411,7 @@ new ResizeObserver(() => {
     // again at the width it had fits nothing again (#4064: each fit of a
     // hundred rows restyles them twice and lays them out)
     if (!wrap.clientWidth) return;
-    if (wrap.clientWidth !== ledFitW) { ledFitW = wrap.clientWidth; ledFit(true); }
+    if (wrap.clientWidth !== ledFitW || ledgerWant !== ledFitWant) { ledFitW = wrap.clientWidth; ledFit(true); }
     wrap.dataset.fitW = wrap.clientWidth;
     ledHScroll();
   });
@@ -4530,13 +4569,14 @@ const ledNoSpeed_ = (r) => {
 const ledFloorSpeed = (r) => { const f = ledFloor_(r); return f ? f.n / (f.w / 1000) : 0; };
 
 // the table as wide as the window, when leaving out what the row's details
-// say anyway makes it so: else it scrolls sideways (#799). The width decides
-// it: fresh, a new width fits it from the start; else (the newest page read
-// again, a filter, a row grown) it leaves out no less than it did at this
-// width, so a refresh only ever takes a step further and never puts the
-// cache columns back under the reader (supermc5657 on Discord: In and the
-// cache apart, a refresh later together)
-let ledFitLevel = 0, ledFitAt = 0;
+// say anyway makes it so: else it scrolls sideways (#799). The width and
+// query decide it: fresh (a new width) or a new filter/page (ledgerWant
+// changed, #10764) fits it from the start; a refresh of the same query at
+// the same width leaves out no less than it did, so a timer refresh only
+// ever takes a step further and never puts the cache columns back under
+// the reader (supermc5657 on Discord: In and the cache apart, a refresh
+// later together)
+let ledFitLevel = 0, ledFitAt = 0, ledFitWant = "";
 const LED_FIT_STEPS = ["tight", "tighter", "tight2"];
 function ledFit(fresh) {
   const wrap = $("#ledWrap"), table = wrap.querySelector("table.led");
@@ -4553,7 +4593,7 @@ function ledFit(fresh) {
   };
   const w = wrap.clientWidth;
   // out of sight it has no width to fit by: it keeps what it had
-  let n = !w || (!fresh && w === ledFitAt) ? ledFitLevel : 0;
+  let n = !w || (!fresh && w === ledFitAt && ledgerWant === ledFitWant) ? ledFitLevel : 0;
   // each step this table was too wide at, and the width it took there,
   // which a window's width doesn't change: a new width passes those still
   // too wide without restyling the hundred rows at each and laying them
@@ -4574,6 +4614,7 @@ function ledFit(fresh) {
     while (n < LED_FIT_STEPS.length && over()) { need[n] = wrap.scrollWidth; step(++n); }
     ledFitLevel = n;
     ledFitAt = w;
+    ledFitWant = ledgerWant;
   }
   const tight = n > 0;
   if (!hint) {
@@ -4979,8 +5020,11 @@ function renderLedger() {
     if (badges.childElementCount) wc.append(badges);
     // the model sent is what the gateway sent the vendor: a session file has none
     // The log names a model, but does not capture the outbound HTTP request.
-    td(r.wire || ledNamed(r, r.model) || "—", "model " + (r.model ? "model-value" : "faint"), r.source === "log" && r.model ? t("Model recorded in the local session log; the outbound HTTP request was not captured.") : r.wire ? r.model + " → " + r.wire : r.model);
-    td(ledServed(r), "model");
+    const fast = ledFast(r);
+    td(ledFastAfter(r.wire || ledNamed(r, r.model) || "—", fast), "model " + (r.model ? "model-value" : "faint"), r.source === "log" && r.model ? t("Model recorded in the local session log; the outbound HTTP request was not captured.") : r.wire ? r.model + " → " + r.wire : r.model);
+    // where a narrow window leaves the Sent column out, the bolt goes
+    // after the model served instead (app.css)
+    td(ledFastAfter(ledServed(r), fast, " led-fast-alt"), "model");
     td(r.effort || "—", r.effort ? "" : "faint");
     // Claude Code's in is what its prompt cache didn't hold, often 2 or 4
     // tokens of a long prompt; where a narrow window leaves the cache
@@ -6580,10 +6624,15 @@ const usageBarsResized = new ResizeObserver((es) => {
 });
 function usageLineUp() {
   const groups = USAGE_BAR_LISTS.map((g) => g.map((s) => $(s)).filter((b) => b?.isConnected));
+  for (const b of groups.flat()) usageBarsResized.observe(b);
+  lineUpBars(groups);
+}
+// lineUpBars lines up each group of lists as one, the Overview's and the
+// year in review's (recap.js)
+function lineUpBars(groups) {
   // every list's columns unset, then all read, then all set: a layout or
   // two for all of them, not one for each row
   for (const b of groups.flat()) {
-    usageBarsResized.observe(b);
     b.classList.remove("us-stack");
     for (const v of ["--us-num", "--us-cost", "--us-act"]) b.style.removeProperty(v);
   }
@@ -7095,10 +7144,11 @@ function packUsage() {
   usagePacked = { most, keys, n: best.n };
   if (!held.some(Boolean) && !cards.some((c) => usageWaiting(c.dataset.key)) && usageTall["#" + most] !== best.n) { usageTall["#" + most] = best.n; usageTallKeep(); }
   list.classList.add("packed");
+  const allFolded = cards.every((c) => c.dataset.folded);
   best.at.forEach(([c, top, h], i) => {
     const area = `${top + 1} / ${c + 1} / span ${Math.max(1, h)} / span 1`;
     if (cards[i].style.gridArea !== area) cards[i].style.gridArea = area;
-    const min = cards[i].dataset.folded || held[i] ? h + "px" : "";
+    const min = cards[i].dataset.folded == 1 || allFolded && cards[i].dataset.folded || held[i] ? h + "px" : "";
     if (cards[i].style.minHeight !== min) cards[i].style.minHeight = min;
   });
   // the cards drawn anew or moved to another column: the one being read
@@ -7106,11 +7156,13 @@ function packUsage() {
   followPin($("#view-usage"));
 }
 // foldedHeights: a folded card as tall as the tallest folded one of one
-// account, or whole rows of it, so folded cards line up in a grid; an
-// open one stays as tall as itself (jen_celeus on X)
+// account, or whole rows of it when every card is folded so the grid
+// lines up; an open card (or multi-account card with All N accounts open
+// or in a mixed grid, #10797) stays as tall as itself (jen_celeus on X)
 function foldedHeights(cards, hs) {
   const row = Math.max(0, ...hs.filter((h, i) => cards[i].dataset.folded == 1)) + USAGE_GAP;
-  return hs.map((h, i) => row > USAGE_GAP && cards[i].dataset.folded ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
+  const all = cards.every((c) => c.dataset.folded);
+  return hs.map((h, i) => row > USAGE_GAP && (cards[i].dataset.folded == 1 || all && cards[i].dataset.folded) ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
 }
 // usagePlace packs heights hs into n columns: [column, top, height] each
 function usagePlace(n, hs) {

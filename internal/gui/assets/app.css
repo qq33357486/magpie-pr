@@ -203,14 +203,22 @@ body {
 }
 /* What the window shows can be selected and copied: what a request and
    its vendor said, a conversation, an error, a hint, a value in a detail
-   (Outvi V on Discord: a bug report needs the text). Its controls can't,
-   as in a Mac app (HIG): buttons, tabs, menus, grips, labels. Both at no
-   specificity, so a view's own rule (a list being sorted, a blurred value)
-   still decides; a field typed into stays a field. An account's or a key's
-   name is text, though a click renames it (`.acc .rename`). */
+   (Outvi V on Discord: a bug report needs the text), and every name,
+   version, id, path and status line (tmr11235 on X: names, versions and
+   errors could not be selected). So a page, a dialog and the status pill
+   are text as a whole, and the chrome around them (the title bar, which
+   drags the window, the sidebar, menus, tooltips) is not. Inside them the
+   controls aren't either, as in a Mac app (HIG): buttons, tabs, menus,
+   grips, labels, switches, segments, a row made of a button. A drag
+   across words in a row that opens on a click selects them and opens
+   nothing (wordsDragged in app.js). All at no specificity, so a view's own
+   rule (a list being sorted, a blurred value) still decides; a field typed
+   into stays a field. An account's or a key's name is text, though a click
+   renames it (`.acc .rename`). */
+:where(main.view, #modal .dialog, #status) { user-select: text; -webkit-user-select: text; }
 :where(p, pre, code, kbd, samp, dd, td, .hint, .note, .why, .err, .error, [class*="-err "], [class$="-err"], [class*="-error"], .bad, .warn, .warnbox, [class*="-warn"], [class*="-bad"], [class*="-fail"], .res, .bal-res, .empty-state, .sess-talk, .rt-log, .rt-steps, .rt-time) { user-select: text; -webkit-user-select: text; }
-:where(button, label, summary, select, nav, menu, [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [draggable="true"], .pop, .seg, .opt, .grip),
-:where(button, label, summary, select, nav, menu, [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [draggable="true"], .pop, .seg, .opt, .grip) * { user-select: none; -webkit-user-select: none; }
+:where(button, label, summary, select, nav, menu, [role="tab"], [role="tablist"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [role="slider"], [role="separator"], [draggable="true"], [class*="grip"], [class*="handle"], .pop, .seg, .segs, .opt, svg),
+:where(button, label, summary, select, nav, menu, [role="tab"], [role="tablist"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [role="slider"], [role="separator"], [draggable="true"], [class*="grip"], [class*="handle"], .pop, .seg, .segs, .opt, svg) * { user-select: none; -webkit-user-select: none; }
 :where(input, textarea, [contenteditable="true"], [contenteditable=""]) { user-select: text; -webkit-user-select: text; }
 /* The tray panel sits on a frosted NSVisualEffectView, so its own paint is thin. */
 body.panel { --panel-tint: color-mix(in srgb, var(--bg) 93%, transparent); background: var(--panel-tint); border-radius: 12px; }
@@ -222,6 +230,10 @@ body.panel.tinted { background: transparent; }
    panel left the old position's paint showing through the new (#1803) */
 body.linux.panel { --panel-tint: var(--bg); }
 .tint-probe { display: none; background: var(--panel-tint); }
+/* app.js schemeProbe: its colour takes a change of look after a delay
+   (which reduced motion leaves alone), so a look drawn before the page is
+   told of it has a transition already started */
+.scheme-probe { position: fixed; top: 0; left: 0; width: 0; height: 0; overflow: hidden; pointer-events: none; color: var(--fg); transition: color 0s 1s; }
 /* on the frosted panel the surfaces are tints of the backdrop, not flat paint */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) body.panel { --bg: #1b1c20; --card: #25262c; --card-2: #212227; --line: rgba(255, 255, 255, .07); --line-2: rgba(255, 255, 255, .06); --pill: #2e2f36; --pill-hover: #383942; --pill-line: rgba(255, 255, 255, .11); --pill-shadow: 0 1px 2px rgba(0, 0, 0, .28); --muted: #9c9ca6; --faint: #90909a; --card-edge: inset 0 0 0 1px rgba(255, 255, 255, .06); }
@@ -671,6 +683,9 @@ body.side-nav #nav .nav-gl-fold:active { transform: none; }
    glyph's strokes reach 2.5 to 13.5 of its 16, so the logo is drawn in the
    middle 11 of the 14px box, not across all of it */
 .nav-s-ic > .ic { display: flex; width: 100%; height: 100%; padding: 1.5px; box-sizing: border-box; }
+/* a logo drawn in parts (navicons.js logoSvg) is its row's ink, as a mask is,
+   whatever rule for svgs reaches it; its parts move past its box in play */
+.nav-s-ic > .ic > svg.logo { display: block; width: 100%; height: 100%; overflow: visible; color: inherit !important; }
 .nav-sub > button > span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .nav-sub > button > em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* an update waiting, in the sidebar's dot colour, as the words the dot means */
@@ -769,7 +784,7 @@ body.side-nav .crumb { display: flex; align-items: baseline; gap: 7px; min-width
    away however far the page is scrolled */
 .crumb > .crumb-up { padding: 0; color: var(--muted); cursor: pointer; transition: color .15s ease; --wails-draggable: no-drag; }
 @media (hover: hover) and (pointer: fine) { .crumb > .crumb-up:hover { color: var(--fg); } }
-body.side-nav :is(#usageTab, #view-library .lib-tabs, #view-plugins .lib-tabs, #setTabs) { display: none !important; }
+body.side-nav :is(#usageTab, #view-library .lib-tabs, #view-plugins .lib-tabs, #setTabs, #view-agents > .ra-head) { display: none !important; }
 /* the sidebar's button (app.js toggleSideNav), in the title bar where a Mac
    app has it: the drawing's left pane filled while the sidebar shows */
 .side-toggle { flex: none; }
@@ -1281,7 +1296,10 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .qt tbody tr:last-child td { border-bottom: 0; }
 .qt th { padding-block: 4px; font-size: 10.5px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); white-space: nowrap; }
 .qt .qt-sub { position: sticky; left: 0; z-index: 1; min-width: 118px; background: var(--card); }
-.qt .qt-w { min-width: 84px; width: 15%; }
+/* a window's bar is one length in every column (chen on Discord: each
+   filled its column, and a wide 1 day column drew a longer bar than 7 days) */
+.qt .qt-w { min-width: 116px; width: 15%; }
+.qt .qt-win .quota-track { width: 96px; }
 .qt-sort { display: inline-flex; align-items: center; gap: 3px; padding: 2px 0; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .qt-sort.on { color: var(--fg); }
 .qt-arrow { display: inline-block; min-width: 1ch; }
@@ -1860,6 +1878,18 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* its words start where the note's above do: the note is inset 4px, a
    .text button's words 7px (Guanran928 on X) */
 .usage-clear button.text { margin-left: -3px; }
+/* the Overview's way to its year in review (recap.js), at the scope
+   line's end before the switch */
+.usage-scope-bar #usageRecap { flex: none; margin-left: auto; font-size: 11px; }
+.usage-scope-bar #usageRecap:not([hidden]) + .segs { margin-left: 0; }
+/* the year in review: where its calls begin and end, its figures, then
+   its models, agents and providers, each list a card */
+.modal .editor.framed.us-recap > .ebody { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 8px; }
+.us-recap .ehead .segs { align-self: center; }
+.us-recap .rc-span { margin: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.us-recap .stats { grid-template-columns: repeat(var(--rc-n, 4), minmax(0, 1fr)); }
+.us-recap .row-head { height: 22px; margin-top: 6px; padding-left: 4px; }
+@media (max-width: 560px) { .us-recap .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .usage-pane { display: flex; flex-direction: column; flex: none; }
 .usage-pane[hidden] { display: none; }
 
@@ -2193,6 +2223,13 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* its longer header, the cache included, takes a second line before a column goes */
 .led.tight th.in-all { white-space: normal; word-break: keep-all; }
 .led.tight .model, .led.tight .where { max-width: 160px; }
+/* a request sent Fast or Ultrafast: its bolt after the model sent (Moer on
+   Discord), and after the one served while the Sent column is left out.
+   The name takes the ellipsis; the bolt keeps its place and the row its
+   height */
+.led .led-fast { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.led .led-fast > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.led:not(.tight) .led-fast-alt .fast-tag { display: none; }
 .led.tight th, .led.tight td { padding-left: 6px; padding-right: 6px; }
 .led.tighter .price-reference, .led.tight2 .lc-opt2 { display: none; }
 /* the first token, under the duration while its own column is left out */
@@ -2901,14 +2938,22 @@ body.panel .foot { min-height: 0; padding: 5px 8px 7px 14px; border-top: 1px sol
    gateway hides Agents (remoteagents.js, #8318): a card per device under
    its name, a row per agent and key, when it was last seen at its end */
 .remote-agents { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; flex: none; min-width: 0; }
-.remote-agents > .usage-note { margin: 0; }
+/* the Agents page's tabs (remoteagents.js agentTabs): This computer's list,
+   or Other computers' */
+#view-agents > .ra-head { display: flex; flex: none; margin: 0 0 10px; min-width: 0; }
+#view-agents.ra-others > :not(.ra-head, .remote-agents, .view-room),
+#view-agents:not(.ra-others) > .remote-agents { display: none !important; }
+#view-agents > .remote-agents { margin-top: 0; }
+.remote-agents > .usage-note, .ra-device > .usage-note { margin: 0; }
 /* its head, each device's name and Profiles' after it start on one line,
    the one every section's head over its card keeps (Guanran928 on X: the
    head sat on the card's edge, the names 4px in) */
-.remote-agents > .row-head { padding: 0 2px; }
+.remote-agents > .row-head, .remote-agents > .ra-pair, .ra-device > .usage-note { padding: 0 2px; }
 .ra-device { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .ra-device + .ra-device { margin-top: 6px; }
-.ra-device-name { padding: 0 2px; font-size: 12px; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ra-device-name { display: flex; gap: 10px; padding: 0 2px; font-size: 12px; color: var(--fg-2); white-space: nowrap; min-width: 0; }
+.ra-device-name > span:first-child { overflow: var(--line-clip, hidden); text-overflow: ellipsis; min-width: 0; }
+.ra-device-name .ra-seen { margin-left: auto; flex: none; color: var(--muted); }
 .ra-row .ra-seen { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .ra-row[data-readonly] .name { color: var(--fg-2); }
 .row-head { display: flex; align-items: center; height: 26px; }
@@ -3103,8 +3148,8 @@ body .foot .status.lift { white-space: normal; overflow-wrap: anywhere; text-ove
 .pop li .fast:hover { color: var(--accent); background: var(--pill-hover); }
 .pop li .fast.on { color: var(--accent); }
 .pop li .fast.on path { fill: currentColor; }
-.field .fast-tag { display: inline-flex; flex: none; color: var(--accent); }
-.field .fast-tag path { fill: currentColor; }
+:is(.field, .led) .fast-tag { display: inline-flex; flex: none; color: var(--accent); }
+:is(.field, .led) .fast-tag path { fill: currentColor; }
 .ag-open .field .fast-tag { order: 1; }
 /* a model's load by it, as its picker row says it (axelburks on Discord) */
 .field .badge.load { flex: none; padding: 0 4px; font-size: 9px; line-height: 14px; }
@@ -3115,7 +3160,7 @@ body .foot .status.lift { white-space: normal; overflow-wrap: anywhere; text-ove
 /* Ultrafast (#1954): two bolts, overlapped to fit the bolt's place */
 .bolts { display: inline-flex; align-items: center; }
 .bolts svg + svg { margin-left: -8px; }
-.field .fast-tag .bolts svg + svg { margin-left: -6px; }
+:is(.field, .led) .fast-tag .bolts svg + svg { margin-left: -6px; }
 .pop.explained li { height: auto; padding: 7px 8px; white-space: normal; align-items: flex-start; }
 .pop.explained li .option-words { flex-direction: column; align-items: flex-start; gap: 2px; }
 .pop.explained li .n { flex: none; overflow: visible; line-height: 1.4; }
@@ -3312,7 +3357,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    provider button at top-right. Entering Add mode swaps the page in place
    (.pv-adding) so only one search box is ever on screen. */
 #view-providers .pv-head { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 var(--find-gap); flex: none; }
-#view-providers.pv-adding > :is(#movable, #pvHead, #pvSel, #pvNone, #providers, #pvGroups, #offHead, #offProviders, #excluded, .after-list) { display: none; }
+#view-providers.pv-adding > :is(#movable, #pvHead, #pvSel, #pvNone, #providers, #pvGroups, #offHead, #offProviders, .after-list), #view-providers.pv-adding:not(.pv-empty) > #excluded { display: none; }
 /* Hide accounts, on Routing, Usage and (its own switch) Providers. On, it
    says so in its struck eye and its words, a shade darker: a page tool,
    not a banner */
@@ -3596,6 +3641,8 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 .badge.path.via { background: var(--accent-soft); color: var(--accent); }
 .badge.path.direct { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .badge.ctx { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; }
+/* in a model's peak hours now, or not (peaktag.js): grey, as a fact to plan by */
+.badge.peak { text-transform: none; white-space: nowrap; }
 /* the few words a plugin gives a model (m.tag, axelburks): written as the
    plugin wrote them, cut short rather than pushing the row wider */
 .badge.mtag { text-transform: none; letter-spacing: 0; max-width: 16em; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
@@ -4468,7 +4515,7 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 #gwModels[hidden] + #gwMedia > .gw-kind:first-child { margin-top: 2px; }
 #view-gateway .gw-kind .fold { flex: none; }
 #view-gateway .gw-kind .fold:disabled { cursor: default; background: none; }
-#view-gateway .gw-kind .gw-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--code); color: var(--muted); user-select: text; -webkit-user-select: text; }
+#view-gateway .gw-kind .gw-route { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font: 11px var(--code); color: var(--muted); user-select: text; -webkit-user-select: text; }
 #view-gateway .gw-kind .copy { flex: none; opacity: 0; }
 #view-gateway .gw-kind:hover .copy, #view-gateway .gw-kind .copy:focus-visible, #view-gateway .gw-kind .copy.done { opacity: 1; }
 @media (hover: none) { #view-gateway .gw-kind .copy { opacity: 1; } }
@@ -4711,6 +4758,9 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .stepplan .steps .pair { margin-top: 2px; }
 /* a line box for the step's number: WebKit draws none beside a block flex */
 .stepplan .steps > li > .pair { display: inline-flex; width: 100%; }
+/* a Qwen plan's keys, each with its own sign-in under the provider's */
+.stepplan .qw-key { margin-top: 6px; }
+.stepplan .qw-key .state { overflow-wrap: anywhere; }
 .stepplan .ended { display: block; margin-bottom: 8px; color: var(--fg); }
 .stepplan .bookmarklet { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); background: var(--pill); text-decoration: none; cursor: var(--grab); white-space: nowrap; }
 .editor input[type="text"], .editor input[type="password"], .editor input[type="url"], .editor input[type="number"], .acc .kf input, .acc input.rename-in {
@@ -5203,6 +5253,8 @@ body:is(.mac, .web) .msheet { --msheet-pad: 24px; }
 .set-tabs button { flex: none; white-space: nowrap; }
 .set-page { flex: none; }
 .set-page[hidden] { display: none; }
+/* until the first draw is in (setShow in app.js): kept in the layout, unseen */
+.set-wait .set-page { visibility: hidden; }
 /* Settings' search: the box at the end of the tabs, on a line of its own
    when they fill it; while it holds words, each part's rows that say them
    under the part's name, and the tabs set aside */
@@ -5285,7 +5337,7 @@ body.panel #find { display: none; }
 #privacyModelRow .badge.new { margin-left: 7px; background: var(--accent-soft); color: var(--accent); }
 
 /* masking's shared marks: a kind's dot, a placeholder in its kind's colour,
-   and a label row (Settings › Privacy's Try it, Insights › Masking) */
+   and a label row (Settings › Privacy & Security's Try it, Insights › Masking) */
 .mo-lh { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
 .mo-lh .grow { flex: 1; }
 .mo-dotc { flex: none; width: 7px; height: 7px; border-radius: 50%; }
@@ -5549,6 +5601,7 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
 .set-hint.on { opacity: 1; transform: none; }
 .set-hint > p { margin: 0; }
 .set-hint > p + p { margin-top: 4px; }
+.set-hint > p.whole { color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); }
 @media (prefers-reduced-motion: reduce) { .set-hint { transition: opacity .15s ease; transform: none; } }
 :root[data-motion="reduce"] .set-hint { transition: opacity .15s ease; transform: none; }
 .prefs .val.rule-add { flex: 1 1 100%; max-width: none; margin-left: 0; gap: 6px; }
@@ -5611,6 +5664,7 @@ input.words.remote-key { width: 160px; }
 /* its buttons and switch: the whole row's width when it needs it, and
    wrapped under each other rather than past the window's edge */
 .prefs .row.pref.search-api .val { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+.row.pref.search-api .proto.pick.search-depth { margin-left: 0; }
 .row.pref.search-api .search-on { margin-left: 6px; }
 /* a rule open to edit (nf1qaz2w on Discord): laid out as the add row; a
    narrow window puts the match, Save and Cancel on a line of their own under
@@ -5754,10 +5808,14 @@ input.words.remote-key { width: 160px; }
 .status-act { margin-left: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) { .status-act:hover { opacity: .75; } }
 
-/* the theme crossfades instead of snapping */
-html.theming, html.theming *, html.theming *::before, html.theming *::after {
-  transition: background-color .25s var(--ease), background .25s var(--ease), color .25s var(--ease), border-color .25s var(--ease), box-shadow .25s var(--ease) !important;
-}
+/* a change of theme or look shows in every region in the frame that draws
+   it, nothing fading into it (app.js themeSwap) */
+html.theming, html.theming *, html.theming *::before, html.theming *::after { transition: none !important; }
+/* where it can, the old look fades into the new as one picture, the whole
+   page in one view transition with nothing named in it (app.js themeSwap,
+   THEME_FADE): no element's own colour moves, only the two pictures. A
+   fade, so it stays under reduced motion */
+.theme-fade::view-transition-group(root), .theme-fade::view-transition-old(root), .theme-fade::view-transition-new(root) { animation-duration: .3s; animation-timing-function: var(--ease-out); }
 
 /* Confirmation uses the top layer so an open editor remains intact underneath. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -5769,6 +5827,11 @@ html.theming, html.theming *, html.theming *::before, html.theming *::after {
 .action-confirm h2 { margin: 0 0 12px; font-size: 16px; overflow-wrap: anywhere; }
 .action-confirm p { margin: 0 0 20px; color: var(--fg-2); line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
 .action-confirm .bar { display: flex; align-items: center; gap: 10px; margin: 0; }
+/* a page about to open (openKeysPage): its host as the address names it,
+   then the whole address, which the reader checks before Open */
+.action-confirm .link-host { display: block; margin: 0 0 6px; color: var(--fg); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.action-confirm .link-url { display: block; padding: 8px 10px; border-radius: 8px; background: var(--card-2); color: var(--fg-2); font: var(--code-style, normal) var(--code-weight, 400) 12px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); white-space: normal; overflow-wrap: anywhere; word-break: break-all; user-select: all; -webkit-user-select: all; }
+.action-confirm .link-note { display: block; margin: 10px 0 0; color: var(--fg-2); font-size: 13px; }
 @media (pointer: coarse) { .action-confirm button { min-height: 44px; min-width: 44px; } }
 /* ---------- modal ---------- */
 .modal {
@@ -5897,6 +5960,10 @@ body.panel .modal { padding: 16px 12px; }
      (#2142, #1864, #2023). No specificity: any transition declared wins. */
   :where(*), :where(*)::before, :where(*)::after { transition-property: none; }
   .skeleton, .sk-bird .wing { animation: none !important; }
+  /* a row lit where a way led (a Plugins row looked for, the row Routing
+     leads to) is a colour, not a move: it stays lit as long, or it was
+     gone the moment it came (chen on Discord) */
+  .pm-row.find-lit, .rt-found { animation-duration: 2.5s !important; }
 }
 
 /* A browser on a phone: keep the desktop and tray's layout independent.
@@ -6109,6 +6176,7 @@ body.panel .modal { padding: 16px 12px; }
 .prefs .sync-note .who .sub + .sub { margin-top: 2px; }
 .editor.sync-form { grid-template-columns: 86px minmax(0, 1fr); }
 .editor label.tick { display: flex; align-items: center; gap: 7px; text-align: left; padding-top: 0; color: var(--fg-2); cursor: pointer; }
+.editor .agent-ticks { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .editor label.tick input { margin: 0; }
 .editor .fname { flex: 1; min-width: 0; font-size: 12.5px; color: var(--fg-2); overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .editor.sync-form .done { grid-column: 1 / -1; font-size: 12.5px; color: var(--fg-2); user-select: text; -webkit-user-select: text; }

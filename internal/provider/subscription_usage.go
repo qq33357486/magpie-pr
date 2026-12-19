@@ -365,8 +365,9 @@ type SubscriptionQuota struct {
 	// "All N accounts" strip counts it. Never cached, added as the page
 	// asks.
 	Off bool `json:"off,omitempty"`
-	// Kind is the card's kind as another magpie is told it (CachedCards):
-	// subscription, plan or balance; "" here.
+	// Kind is the card's kind as another magpie is told it (CachedCards) or
+	// as a plugin's auth.usage declared it (#10794): subscription, plan or
+	// balance; "" defaults to the bucket's own kind.
 	Kind string `json:"kind,omitempty"`
 	// Actions are the buttons a plugin's card names (auth.usage's
 	// actions), each run by the plugin on the user's click
@@ -618,7 +619,7 @@ func SubscriptionUsageReading() bool {
 // visibleQuotas drops accounts removed from magpie since the last refresh.
 func visibleQuotas(all []SubscriptionQuota) []SubscriptionQuota {
 	hidden := map[string]bool{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	var chosen map[string]map[string]bool
@@ -748,7 +749,7 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	defer cancel()
 	// each account asked through its own proxy, if it has one (#237)
 	proxies := map[string]string{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		proxies[p.ID] = p.Proxy
 	}
 	via := func(id string) context.Context { return netproxy.With(ctx0, proxies[id]) }
@@ -756,12 +757,12 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	// and loginQuota ask each so)
 	viaLogin := func(id, user string) context.Context { return ViaLogin(ctx0, id, user) }
 	hidden := map[string]bool{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	if r, ok := refreshing(ctx); ok {
 		// one card read again: the others not asked
-		for _, p := range load().Providers {
+		for _, p := range storedFile().Providers {
 			hidden[p.ID] = hidden[p.ID] || p.ID != r.provider
 		}
 		for _, id := range []string{"claude", "cursor", "grok", "codex", "copilot", "kiro", "zcode", wbCN.id, wbAI.id, CommandCodePlanID, "qoder", QoderCNID, "zed", "devin", "factory", MiMoID, ChatGPTAPIID, "gemini", "antigravity"} {

@@ -154,6 +154,10 @@ type modelJSON struct {
 	// RemoteList says the list price is what the other magpie counts the
 	// model at, as its list told (a Remote magpie's), not models.dev's
 	RemoteList bool `json:"remoteList,omitempty"`
+	// PeakHours, for a list price with peak hours, says whether now is in
+	// them and when that next changes, holidays counted here so the GUI
+	// needs no holiday table (yapechan on Discord)
+	PeakHours *peakHoursJSON `json:"peakHours,omitempty"`
 	// ListedOutput is its reply limit before the user's Max output: its
 	// vendor's list's, else models.dev's, within Listed; Model settings'
 	// Max output shows it when none is set (sayagoodbyeplz on Discord)
@@ -235,6 +239,9 @@ type providerJSON struct {
 	// on this machine or the local network, set to go unmasked by
 	// Settings' redaction (provider.Unredacted)
 	Unredacted bool `json:"unredacted"`
+	// a Chat upstream gets a conversation's reasoning_content back
+	// (provider.ReplayReasoning)
+	ReplayReasoning bool `json:"replayReasoning"`
 	// every model of it counted free by the user's word, for Free first
 	// and Cheapest (provider.CountFree)
 	CountFree bool `json:"countFree,omitempty"`
@@ -572,6 +579,9 @@ type providerJSON struct {
 	// ConnectAgents: a Remote magpie whose connected agents are
 	// connected here too, those installed here (agent.ConnectsAgents)
 	ConnectAgents bool `json:"connectAgents,omitempty"`
+	// ReportAgents: a Remote magpie told this computer's agents, for its
+	// Agents page (agent.ReportsAgents)
+	ReportAgents bool `json:"reportAgents,omitempty"`
 	// RemoteUpdate: a Remote magpie's word on its last ask to follow
 	// this magpie's version (remoteUpdateNote)
 	RemoteUpdate *remoteUpdateJSON `json:"remoteUpdate,omitempty"`
@@ -816,10 +826,12 @@ type stepPlanJSON struct {
 }
 
 // qianwenPlanJSON: whether magpie has a sign-in to the Qwen AI platform
-// for the provider, and its account
+// for the provider, and its account; Bailian: the plan is Alibaba Cloud
+// Bailian's in Beijing, the same service, which the editor says
 type qianwenPlanJSON struct {
 	SignedIn bool   `json:"signedIn"`
 	Account  string `json:"account,omitempty"`
+	Bailian  bool   `json:"bailian,omitempty"`
 }
 
 type accountJSON struct {
@@ -1361,7 +1373,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		ID: p.ID, Name: p.Name, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, ReplayReasoning: p.ReplayReasoning, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && !p.Picking() && !p.NoModels, FreeOnly: p.FreeOnly && !p.Picking() && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
@@ -1452,7 +1464,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 	// Alibaba Cloud's plan in Beijing given its account's access key is
 	// read with that (alibaba_usage.go): no sign-in to offer
 	if provider.QianwenPlan(p) && !provider.QianwenByAccessKey(p) {
-		out.QianwenPlan = &qianwenPlanJSON{provider.QianwenSignedIn(p.ID), provider.QianwenAccount(p.ID)}
+		out.QianwenPlan = &qianwenPlanJSON{provider.QianwenSignedIn(p.ID), provider.QianwenAccount(p.ID), provider.QianwenOnBailian(p)}
 	}
 	if provider.OpenCodeAccountFor(p) {
 		a := provider.OpenCodeAccountNow()
@@ -1624,7 +1636,8 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 	// was most of the Providers page's wait with many models (lml on
 	// Discord, Windows)
 	set := held
-	noAPI := p.NoAPI()
+	noAPI := p.NoAPIListed()
+	fast := provider.FastCheckOf(p)
 	ultraModels := sync.OnceValue(provider.UltraModels)
 	// the provider's catalogs worked out once, and each model priced once
 	// for its list price and whether it is free
@@ -1650,6 +1663,14 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		loadSpan = func(string) (provider.LoadSpan, bool) { return provider.LoadSpan{}, false }
 	}
 	// the names the agents' lists show, counted once for the list (Twin)
+	// each kind of peak hours' state, worked out once for the list
+	peakKinds := map[catalog.Peak]*peakHoursJSON{}
+	peaksNow := func(k catalog.Peak) *peakHoursJSON {
+		if peakKinds[k] == nil {
+			peakKinds[k] = peakHoursAt(k, peakClock())
+		}
+		return peakKinds[k]
+	}
 	listedNames := sync.OnceValue(func() map[string]provider.NameCount { return provider.NamesListed("") })
 	named := func(m catalog.Model, on bool) modelJSON {
 		ref := p.ID + "/" + m.ID
@@ -1663,8 +1684,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if imageSet {
 			images = said
 		}
-		window := p.WindowIn(m, set)
-		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: p.ListedEfforts(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), ListedOutput: provider.OutputWithin(provider.ListedWindow(m), p.ReplyLimitIn(m, settings.Settings{})), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
+		window, listedWindow := p.WindowsIn(m, set)
+		output, listedOutput := p.ReplyLimitsIn(m, set)
+		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: p.ListedEfforts(m), On: on, Context: window, Output: provider.OutputWithin(window, output), Listed: listedWindow, ListedOutput: provider.OutputWithin(listedWindow, listedOutput), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
 		j.Maker, j.Released = modelMaker(m.ID, m.Name), cmp.Or(m.Released, catalog.ReleasedOf(m.ID))
 		if levels := held.ModelEffortOverrides[ref]; len(levels) > 0 {
 			j.ListedEfforts, j.Efforts, j.Override = j.Efforts, slices.Clone(levels), true
@@ -1715,12 +1737,13 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if api, ok := p.ModelAPI(m.ID); ok {
 			j.API = string(api)
 		}
-		for _, a := range p.ListedAPIs(m.ID) {
+		apis := p.ListedAPIs(m.ID)
+		for _, a := range apis {
 			if slices.Contains(provider.Protocols, a) {
 				j.Auto = append(j.Auto, string(a))
 			}
 		}
-		j.NoAPI = noAPI(m.ID)
+		j.NoAPI = noAPI(m.ID, apis)
 		j.Same = sames[ref]
 		if ownID != m.ID {
 			j.Vendor = ownID
@@ -1734,14 +1757,14 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		j.Upstream = held.ModelUpstreams[ref]
 		j.Proxy = held.ModelProxies[ref]
 		j.EffortBy = held.ModelEffortDeciders[ref]
-		if j.CanFast = provider.CanFast(p, m.ID); j.CanFast {
+		if j.CanFast = fast.Can(p, m.ID); j.CanFast {
 			j.Tier = held.ModelTiers[ref]
 			j.CanUltra = provider.UltraOn(p, m.ID, ultraModels())
 		}
 		// a value the page reads as its default isn't sent: the window and
 		// reply limit the vendor listed are the ones in use unless the user
 		// set their own, and most models merge by their own id
-		if j.Merge = provider.MergeName(p, m.ID); j.Merge == m.ID {
+		if j.Merge = provider.MergeName(p, m.ID, m.Name); j.Merge == m.ID {
 			j.Merge = ""
 		}
 		if j.Listed == j.Context {
@@ -1775,6 +1798,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 			}
 		} else if pr, ok := provider.SamePriceIn(held, p.ID, m.ID); ok {
 			j.List = &pr // the model it is the same as, beside it (#2344)
+		}
+		if j.List != nil && j.List.Peak != "" {
+			j.PeakHours = peaksNow(j.List.Peak)
 		}
 		if len(j.Efforts) == 0 {
 			j.Efforts, j.Given = provider.Levels, true
@@ -2144,13 +2170,15 @@ func providersState() providersJSON {
 		}
 		s.Excluded = append(s.Excluded, e)
 	}
-	findGroup := groupsOnce(provider.GroupFinder())
+	// kept across polls while the catalog is the same (KeptGroupFinder)
+	findGroup := groupsOnce(provider.KeptGroupFinder())
 	s.Deciders = deciderRefs(nil)
 	uses := agentUses(agents, findGroup)
 	desktop := desktopNumbers(uses)
 	have := map[string]bool{}
 	var remoteMCP map[string]bool // read once, at the first Remote magpie
 	var connects map[string]bool  // the same
+	var reports map[string]bool   // the same
 	all := provider.All()
 	// both lists made once at their size: each grown by append was 6 MB of
 	// what forty polls of the Providers page allocated with real accounts
@@ -2173,6 +2201,10 @@ func providersState() providersJSON {
 				connects = agent.ConnectsAgents()
 			}
 			info.ConnectAgents = connects[p.ID]
+			if reports == nil {
+				reports = agent.ReportsAgents()
+			}
+			info.ReportAgents = reports[p.ID]
 			info.RemoteUpdate = remoteUpdateNote(p.ID, time.Now())
 		}
 		s.Providers = append(s.Providers, info)
@@ -2625,6 +2657,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// tier; a save that leaves it out keeps it, as `magpie
 			// provider set <id> flex=on` set it
 			Flex *bool `json:"flex"`
+			// ReplayReasoning is whether a Chat upstream gets a
+			// conversation's reasoning_content back (provider.ReplayReasoning);
+			// a save that leaves it out keeps it, as `magpie provider set <id>
+			// replay-reasoning=on` set it
+			ReplayReasoning *bool `json:"replayReasoning"`
 			// PassErrors is whether its errors go to the agent as the
 			// vendor sent them (ne9ko9); a save that leaves it out keeps
 			// it, as `magpie provider set <id> errors=pass` set it
@@ -2725,6 +2762,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// connects here the agents it has connected
 			// (agent.SetConnectAgents)
 			ConnectAgents *bool `json:"connectAgents"`
+			// ReportAgents, on a Remote magpie, is the switch that tells
+			// it this computer's agents (agent.SetReportAgents)
+			ReportAgents *bool `json:"reportAgents"`
 			// CopyOf, with New, is the provider the new one is a copy of
 			// (#268): its key and what else the form doesn't carry are
 			// taken from it when left out
@@ -3030,6 +3070,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				pr.Searches = in.Searches
 				pr.PinUpstream = in.PinUpstream
 				pr.Unredacted = in.Unredacted
+				pr.ReplayReasoning = in.ReplayReasoning
 				pr.CountFree = in.CountFree
 				pr.Billing = in.Billing
 				pr.NativeCompaction = in.NativeCompaction
@@ -3283,6 +3324,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if req.Flex != nil {
 					in.Flex = *req.Flex
 				}
+				if req.ReplayReasoning != nil {
+					in.ReplayReasoning = *req.ReplayReasoning
+				}
 				if req.PassErrors != nil {
 					in.PassErrors = *req.PassErrors
 				}
@@ -3386,6 +3430,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.Flex = *req.Flex
 				} else if old != nil {
 					in.Flex = old.Flex
+				}
+				if req.ReplayReasoning != nil {
+					in.ReplayReasoning = *req.ReplayReasoning
+				} else if old != nil {
+					in.ReplayReasoning = old.ReplayReasoning
 				}
 				if req.PassErrors != nil {
 					in.PassErrors = *req.PassErrors
@@ -3729,6 +3778,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if p, err := provider.Find(in.ID); err == nil && p.IsRemoteMagpie() && agent.ConnectsAgents()[in.ID] != *req.ConnectAgents {
 					agent.SetConnectAgents(in.ID, *req.ConnectAgents)
 					if *req.ConnectAgents {
+						go agent.FollowRemotePicks(context.Background())
+					}
+				}
+			}
+			if req.ReportAgents != nil {
+				if p, err := provider.Find(in.ID); err == nil && p.IsRemoteMagpie() && agent.ReportsAgents()[in.ID] != *req.ReportAgents {
+					agent.SetReportAgents(in.ID, *req.ReportAgents)
+					if *req.ReportAgents {
 						go agent.FollowRemotePicks(context.Background())
 					}
 				}
@@ -4192,11 +4249,24 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				defer cancel()
 				if every {
 					if ks := p.TestEveryKey(ctx, req.Test); ks != nil {
+						if !req.New {
+							for _, k := range ks {
+								liftAnswered(saved, *p, k.ID, k.Results)
+							}
+						}
 						writeJSON(rw, map[string]any{"keys": ks})
 						return
 					}
 				}
-				writeJSON(rw, map[string]any{"results": p.TestModels(ctx, req.Test)})
+				rs := p.TestModels(ctx, req.Test)
+				if !req.New {
+					// a model that answered on a key resting or noted for a
+					// limit is let go as a routed answer lets it go
+					// (sidifensen1 on Discord: the 429 line stayed after a
+					// test that answered)
+					liftAnswered(saved, *p, req.Account, rs)
+				}
+				writeJSON(rw, map[string]any{"results": rs})
 				return
 			}
 			ctx, cancel := context.WithTimeout(provider.TestAs(ctx, req.As), 25*time.Second)
@@ -4206,10 +4276,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				writeJSON(rw, map[string]any{"results": p.Test(ctx)})
 				return
 			}
+			rs := p.Test(ctx)
+			liftAnswered(saved, *p, req.Account, rs)
 			writeJSON(rw, struct {
 				Results  []provider.Result `json:"results"`
 				Provider providerJSON      `json:"provider"`
-			}{p.Test(ctx), providerInfo(saved, agentUses(agent.Detected(), provider.GroupFinder()))})
+			}{rs, providerInfo(saved, agentUses(agent.Detected(), provider.GroupFinder()))})
 			return
 		case "detect":
 			// which APIs answer at the URL typed (Model, or one from the
@@ -4695,6 +4767,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		}
 		var err error
 		var moved []agent.Move
+		// the keys it had, so a key added, or removed, has what was kept
+		// of it let go (keysChanged)
+		var before map[string]bool
+		switch r.PathValue("action") {
+		case "add", "import", "remove", "remove-many":
+			before = keyRefs(in.ID)
+		}
 		// the keys it had, so a key added is asked for its own models
 		// (PrefillNewKeys)
 		var held map[string]map[string]bool
@@ -4747,6 +4826,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			http.NotFound(rw, r)
 			return
 		}
+		keysChanged(in.ID, before)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -5688,4 +5768,29 @@ func retryRulesOf(count *int, retry, pass *string, old *provider.Provider) (*int
 		p = strings.TrimSpace(*pass)
 	}
 	return c, r, p
+}
+
+// peakHoursJSON is a model's peak hours as the GUI shows them: whether now
+// is in them, the next times that changes (Unix ms; a list drawn later, or
+// kept from before, counts the ones gone by), and a weekday's hours, in
+// UTC, for the GUI to give in the user's own time.
+type peakHoursJSON struct {
+	Now     bool     `json:"now"`
+	Changes []int64  `json:"changes,omitempty"`
+	Hours   [][2]int `json:"hours"`
+}
+
+// peakClock is the clock the peak hours are read at, held by a test.
+var peakClock = time.Now
+
+// peakChanges is how many changes the GUI is given: two weekdays' worth,
+// so a list kept for a day still says the next one.
+const peakChanges = 8
+
+func peakHoursAt(k catalog.Peak, now time.Time) *peakHoursJSON {
+	j := &peakHoursJSON{Now: k.At(now), Hours: k.Hours()}
+	for _, c := range k.Changes(now, peakChanges) {
+		j.Changes = append(j.Changes, c.UnixMilli())
+	}
+	return j
 }

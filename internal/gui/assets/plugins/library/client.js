@@ -55,12 +55,18 @@ window.agentEnvActs = (a) => a.env && !gatewayMode && !featuresOff.has("library"
 
 // libHidden: an entry is hidden on the Library's pages with the plugin's
 // agent it covers, the same client (TRAE CN with trae-local,
-// one_client.go), as with its own id
-const libHidden = (a) => isHidden(a) || !!a.covers?.some((id) => isHidden({ id }));
+// one_client.go), with every detected host app that shares its folder
+// when the CLI itself isn't here (GitHub Copilot with VS Code /
+// Copilot (JetBrains), #10798), as with its own id
+const libHidden = (a) => isHidden(a)
+  || !!a.covers?.some((id) => isHidden({ id }))
+  || !!(a.sharedBy?.length && a.sharedBy.every((id) => isHidden({ id })));
 
 magpie.plugin("library", (ctx) => {
-  // every check of the plugin's below is libHidden's
-  const isHidden = libHidden;
+  // every check of the plugin's below is libHidden's; bare { id } checks
+  // (Instructions rows, omp/pi views) look up covers and sharedBy on lib.agents
+  const agentView = (id) => lib?.agents?.find((x) => x.id === id);
+  const isHidden = (a) => libHidden(a?.covers || a?.sharedBy ? a : agentView(a?.id) || a);
   let page = null;
   let loading = null;    // the read open started, which server waits for
 
@@ -201,10 +207,34 @@ magpie.plugin("library", (ctx) => {
   const mcpAgents = () => [...twinned(shownAgents().filter((a) => a.mcp), "sameMCP")
     .map((a) => a.mcpVia ? { ...a, aside: t("{agent} reads MCP servers through the {ext} extension", { agent: a.name, ext: a.mcpVia }) } : a), ...twinned(elsewhereAgents().filter((a) => a.mcp), "sameMCP"), ...remoteAgents()];
   const skillAgents = () => [...twinned(shownAgents().filter((a) => a.skills), "sameSkills"), ...twinned(elsewhereAgents().filter((a) => a.skills), "sameSkills")];
+  // A list of one row per agent (By agent, the router's agents) has twins
+  // as one row too (xMopf7RF on X: Antigravity and Antigravity CLI were two
+  // rows of 6/6 servers over one mcp_config.json): named for all of them,
+  // shortest first, as the Instructions page's row is, with that one's icon
+  // and id; members are every twin's id, which a switch on the row is for.
+  // One gone, stopped or unseen is a row of its own, as its chip is.
+  function twinRows(list, key) {
+    const out = [], done = new Set(), alone = (a) => a.gone || a.unseen || a.asleep;
+    for (const a of list) {
+      if (done.has(a.id)) continue;
+      done.add(a.id);
+      const ms = alone(a) ? [a] : [a, ...(a[key] || []).map((id) => list.find((x) => x.id === id)).filter((x) => x && !done.has(x.id) && !alone(x))];
+      ms.forEach((m) => done.add(m.id));
+      if (ms.length < 2) { out.push(a); continue; }
+      const by = [...ms].sort((x, y) => x.name.length - y.name.length);
+      out.push({ ...by[0], name: by.map((m) => m.name).join(" · "), members: by.map((m) => m.id), twins: by.slice(1).map((m) => m.id), all: by });
+    }
+    return out;
+  }
+  const membersOf = (a) => a.members || [a.id];
+  // what a twins' row says of them, over its name
+  const twinsTip = (a) => a.all ? t("{agents} read the same files: this one switch is for all of them", { agents: a.all.map((m) => m.name).join(", ") }) : "";
+  // its name, with that said over it
+  const rowName = (a) => { const n = el("div", "name", a.name); if (a.all) n.title = twinsTip(a); return n; };
   // the MCP hub's agents: not a stopped distro's, whose files say what it
   // has of the hub, and can't be read without starting it; nor one on
   // another computer, which connects itself or is given it there
-  const hubAgents = () => mcpAgents().filter((a) => !a.asleep && !a.remote && !a.elsewhere);
+  const hubAgents = () => twinRows(mcpAgents().filter((a) => !a.asleep && !a.remote && !a.elsewhere), "sameMCP");
   // The agents chosen on the Agents page: those it has in view, not folded
   // under Not set up (Norethcy on X). The Library lists them, and every
   // agent an item is on for; the others wait behind one chip or row that
@@ -227,7 +257,7 @@ magpie.plugin("library", (ctx) => {
   function unchosen(a) {
     const c = chosen();
     if (!c || a.elsewhere || a.remote) return false;
-    const ids = [a.id, ...(a.twins || []), ...(a.covers || [])].flatMap((id) => [id, familyOf(id)]);
+    const ids = [a.id, ...(a.twins || []), ...(a.covers || []), ...(a.sharedBy || [])].flatMap((id) => [id, familyOf(id)]);
     return ids.some((id) => c.listed.has(id)) && !ids.some((id) => c.ids.has(id));
   }
   // what a new item starts with: the agents chosen, or all when none is
@@ -2756,7 +2786,8 @@ magpie.plugin("library", (ctx) => {
       }
       // a newer context-mode than the agent's: updated with the agent's
       // own command (ctxmode_update.go); one whose version magpie can't
-      // read (ZCode's, OpenCode's) always offers it
+      // read (ZCode's, or OpenCode's before it caches the package) always
+      // offers it
       if (a.on && !a.err) {
         const busy = ctxUpdating.has(a.id);
         const behind = a.version && cmode.latest && vNewer(cmode.latest, a.version);
@@ -3888,7 +3919,7 @@ magpie.plugin("library", (ctx) => {
     // a hidden agent still reading them is listed, to switch it off (#475);
     // a row of agents reading one file (same) is hidden with all of them
     const rows = iv.agents.filter((a) => !rowHidden(a) || a.on);
-    const [near, far] = splitChosen(rows, "instructions", (a) => a.on, (a) => ({ id: a.agent, twins: a.same, elsewhere: a.elsewhere }));
+    const [near, far] = splitChosen(rows, "instructions", (a) => a.on, (a) => ({ id: a.agent, twins: a.same, sharedBy: a.sharedBy || agentView(a.agent)?.sharedBy, elsewhere: a.elsewhere }));
     for (const a of near) list.append(...instructionsRow(a));
     if (far.length) list.append(foldedRow(far, () => { opened.add("instructions"); render(); }, t("Not set up")));
     if (!rows.length) list.append(el("div", "lib-none", t("None of your agents reads a user-wide instructions file magpie knows.")));
@@ -4090,7 +4121,7 @@ magpie.plugin("library", (ctx) => {
   // the agents an instructions row is for: its own, and those reading the
   // same file (Antigravity's app and agy), shown as one row
   const rowAgents = (a) => [a.agent, ...(a.same || [])];
-  const rowHidden = (a) => rowAgents(a).every((id) => isHidden({ id }));
+  const rowHidden = (a) => rowAgents(a).every((id) => isHidden(id === a.agent && a.sharedBy ? { id, sharedBy: a.sharedBy } : { id }));
   function instructionsRow(a) {
     const isOpen = open.has(a.agent);
     const row = el("div", "row lib-row click" + (isOpen ? " open" : "") + (a.asleep ? " asleep" : "") + (a.elsewhere ? " elsewhere" : ""));
@@ -4378,7 +4409,7 @@ magpie.plugin("library", (ctx) => {
       if (many || by) {
         const rh = el("div", "row-head lib-serverhead");
         rh.append(el("span", "label", t("In the library")), el("span", "grow"));
-        if (many) rh.append(sortBy("libServers", NAME_SORTS, fill));
+        if (many) rh.append(testAllBtn(), sortBy("libServers", NAME_SORTS, fill));
         // the rest under ⋯, as the skills' (ryanpascal on Discord)
         if (many && all.length) rh.append(pickButton("servers"));
         rh.append(barMore([
@@ -5216,11 +5247,12 @@ magpie.plugin("library", (ctx) => {
       busy = true;
       for (const x of ed.querySelectorAll(".lib-hubpane button, .bar button")) x.disabled = true;
       b?.classList.add("busy");
-      const named = mcpAgents().filter((a) => ids.includes(a.id));
+      const mine = (a) => membersOf(a).some((id) => ids.includes(id));
+      const named = hubAgents().filter(mine);
       try {
         take(await api("library/servers/agents-all", { agents: ids, on }));
         changed = true;
-        const now = mcpAgents().filter((a) => ids.includes(a.id));
+        const now = hubAgents().filter(mine);
         const failed = now.filter((a) => on ? a.hub !== "on" : a.hub === "on");
         if (failed.length) status(t("{agent} couldn't be connected", { agent: failed.map((a) => a.name).join(", ") }), "warn", 8000);
         else if (!on) status(t("{agent} no longer has the library's servers — restart it to read the change", { agent: named[0]?.name || "" }), "ok");
@@ -5240,12 +5272,13 @@ magpie.plugin("library", (ctx) => {
       const row = el("div", "row lib-row lib-hubagent");
       row.dataset.agent = a.id;
       row.dataset.state = st || "none";
+      if (a.members) row.dataset.members = a.members.join("\t");
       const who = el("div", "who");
-      who.append(el("div", "name", a.name));
+      who.append(rowName(a));
       if (a.aside && st !== "no-remote" && st !== "commands") who.append(el("div", "sub", a.aside));
       row.append(agentIcon(a.icon), who);
       if (st === "on" || !st) {
-        const sw = toggle(st === "on", t("{agent} through magpie", { agent: a.name }), (on) => give([a.id], on, sw));
+        const sw = toggle(st === "on", t("{agent} through magpie", { agent: a.name }), (on) => give(membersOf(a), on, sw));
         if (!st && !served().length) { sw.disabled = true; sw.title = t("The library has no MCP servers yet"); }
         row.append(sw);
         return [row];
@@ -5425,7 +5458,7 @@ magpie.plugin("library", (ctx) => {
       done.className = "text" + (rest.length ? "" : " primary");
       done.disabled = false;
       if (rest.length) {
-        const all = button(t("Connect all"), "primary lib-huball", (e, b) => give(rest.map((a) => a.id), true, b));
+        const all = button(t("Connect all"), "primary lib-huball", (e, b) => give(rest.flatMap(membersOf), true, b));
         all.title = rest.map((a) => a.name).join(", ");
         bar.append(all);
       }
@@ -5474,7 +5507,7 @@ magpie.plugin("library", (ctx) => {
     // The tools its status opens are a line of their own under the row,
     // the row's width (KwenSiu on X: in the name's column they took about
     // half of it, beside nothing)
-    row.append(mark(s.icon, s.transport === "stdio" ? GLYPH.cmd : GLYPH.web), who, toolsEl(s.name), ...(picking ? [] : [callsEl(s)]), ...removeAct(() => confirmRemoveServer(s)),
+    row.append(mark(s.icon, s.transport === "stdio" ? GLYPH.cmd : GLYPH.web), who, toolsEl(s.name), ...(picking ? [] : [callsEl(s), testServerEl(s.name)]), ...removeAct(() => confirmRemoveServer(s)),
       // no agent to give it to: other apps reach it through the router.
       // One kept to this computer isn't offered to another's agents.
       ...(agentless() && !all.length ? [] : [agentChips(withGone(s.local ? all.filter((a) => !a.elsewhere) : all, s.agents, "mcp"), s.agents, chipsChange("servers/agents", s.name, "servers", (x) => serverRow(x, all)), { problems: s.problems, blocked: sseBlocked(s), all: true })]),
@@ -5699,6 +5732,49 @@ magpie.plugin("library", (ctx) => {
   function recheck(name, look) {
     const s = lib.servers.find((x) => x.name === name), e = health.get(name);
     if (s && (!e || e.h)) checkHealth([s], true, look);
+  }
+  // Explicit Test button on each MCP server row and Test all in the
+  // "In the library" header (#10802); health text stays clickable as before.
+  let testingAllServers = false;
+  function paintTest(x) {
+    const boxes = typeof x === "string" ? (page?.querySelectorAll(`.lib-test[data-server="${CSS.escape(x)}"]`) || []) : [x];
+    for (const b of boxes) {
+      const name = b.dataset.server, e = health.get(name);
+      const busy = !!e && !e.h;
+      b.textContent = busy ? t("Testing…") : t("Test");
+      b.disabled = busy;
+      b.title = t("Test the MCP server {name}", { name });
+    }
+  }
+  function testServerEl(name) {
+    const b = button(t("Test"), "lib-test", () => recheck(name, !!health.get(name)?.h?.canLook));
+    b.type = "button";
+    b.dataset.server = name;
+    paintTest(b);
+    return b;
+  }
+  function paintTestAll(node) {
+    const b = node || page?.querySelector(".lib-serverhead .lib-testall");
+    if (!b) return;
+    b.textContent = testingAllServers ? t("Testing…") : t("Test all");
+    b.disabled = testingAllServers;
+    b.classList.toggle("busy", testingAllServers);
+  }
+  async function testAllServers() {
+    if (testingAllServers || !lib?.servers?.length) return;
+    const list = lib.servers.filter((s) => { const e = health.get(s.name); return !e || e.h; });
+    if (!list.length) return;
+    testingAllServers = true;
+    paintTestAll();
+    try { await checkHealth(list, true, false); }
+    finally { testingAllServers = false; paintTestAll(); }
+  }
+  function testAllBtn() {
+    const b = button(t("Test all"), "lib-updall lib-testall", () => testAllServers());
+    b.type = "button";
+    b.title = t("Test every MCP server in the library");
+    paintTestAll(b);
+    return b;
   }
   // Reconnect: the server connected to anew where magpie holds it (the
   // router, Codex's sessions), its tools listed again and given to the
@@ -6018,6 +6094,7 @@ magpie.plugin("library", (ctx) => {
       } else b.title = tip + "\n" + (canSignIn(lib.servers.find((s) => s.name === b.dataset.server)) ? t("Click to sign in") : e.h.canLook ? t("Click to look for their sign-ins in the keychain too (macOS may ask first)") : t("Click to check again"));
     }
     const name = typeof x === "string" ? x : x.dataset.server;
+    paintTest(name);
     for (const box of page.querySelectorAll(`.lib-tools[data-server="${CSS.escape(name)}"]`)) paintTools(box);
   }
 
@@ -11811,11 +11888,15 @@ magpie.plugin("library", (ctx) => {
     const takes = (a) => kind === "skills" ? a.skills : subs ? subagentAgentOf(a.id) : a.mcp;
     // in gateway mode this computer's agents aren't shown (shownAgents),
     // here neither
-    return lib.agents.filter((a) => takes(a) && (!gatewayPage() || a.remote)).map((a) => {
-      const has = items.filter((x) => x.agents?.includes(a.id)).length;
-      const missing = items.filter((x) => can(x, a) && !x.agents?.includes(a.id)).length;
-      return { a, has, missing, hidden: isHidden(a), gone: !!a.gone };
-    }).filter((r) => !r.hidden && !r.gone || r.has || kept?.has(r.a.id));
+    // twins, which read one skills folder or MCP file, are one row: an
+    // item is theirs when the file has it, given to either
+    const listed = lib.agents.filter((a) => takes(a) && (!gatewayPage() || a.remote));
+    return (kind === "skills" ? twinRows(listed, "sameSkills") : subs ? listed : twinRows(listed, "sameMCP")).map((a) => {
+      const ms = a.all || [a], on = (x) => ms.some((m) => x.agents?.includes(m.id));
+      const has = items.filter(on).length;
+      const missing = items.filter((x) => ms.some((m) => can(x, m) && !x.agents?.includes(m.id))).length;
+      return { a, has, missing, hidden: ms.every(isHidden), gone: !!a.gone };
+    }).filter((r) => !r.hidden && !r.gone || r.has || membersOf(r.a).some((id) => kept?.has(id)));
   }
 
   function openByAgent(kind) {
@@ -11830,7 +11911,7 @@ magpie.plugin("library", (ctx) => {
       : t("Every server on or off for one agent; the others keep theirs. Turned off, they stay in the library.")));
     const list = el("div", "list lib-list lib-byagent-list");
     let busy = false;
-    const listed = new Set(byAgentRows(kind).map((r) => r.a.id));
+    const listed = new Set(byAgentRows(kind).flatMap((r) => membersOf(r.a)));
     // the agents not chosen on the Agents page that have none: one row
     const draw = () => {
       const [near, far] = splitChosen(byAgentRows(kind, listed), "byagent", (r) => r.has, (r) => r.a);
@@ -11840,8 +11921,9 @@ magpie.plugin("library", (ctx) => {
     const agentLine = (a, has, missing, shy, gone) => {
       const row = el("div", "row lib-row lib-byagent-row");
       row.dataset.agent = a.id;
+      if (a.members) row.dataset.members = a.members.join("\t");
       const who = el("div", "who");
-      const name = el("div", "name", a.name);
+      const name = rowName(a);
       // one gone from this computer is listed while it has some, for them
       // to be taken out, as one hidden is
       const hidden = shy || gone;
@@ -11888,9 +11970,10 @@ magpie.plugin("library", (ctx) => {
       for (const x of list.querySelectorAll("button")) x.disabled = true;
       b.classList.add("busy");
       try {
-        const v = await api("library/" + kind + "/agents-all", { agents: [a.id], on });
+        const ids = membersOf(a);
+        const v = await api("library/" + kind + "/agents-all", { agents: ids, on });
         take(v);
-        const n = items().filter((x) => x.agents?.includes(a.id)).length;
+        const n = items().filter((x) => ids.some((id) => x.agents?.includes(id))).length;
         report(v.result, skills
           ? (on ? t(n === 1 ? "1 skill is on for {agent}" : "{n} skills are on for {agent}", { n, agent: a.name }) : t("Every skill is off for {agent}", { agent: a.name }))
           : subs ? (on ? t(n === 1 ? "1 subagent is on for {agent}" : "{count} subagents are on for {agent}", { count: n, agent: a.name }) : t("Every subagent is off for {agent}", { agent: a.name }))

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,10 +118,13 @@ func OwnDays(since time.Time) map[string][]SharedCall {
 		reader = sessions.Calls
 	}
 	rows, _, _, _ := ledgerWith(since, Filter{}, gatewayRecords(since.Add(-24*time.Hour)), reader(since))
+	// a session file's call whose twin was written from CC Switch: the
+	// other computers count the record (ccswitch.go)
+	held := ccsHeldAs.Load()
 	out := map[string][]SharedCall{}
 	for i := len(rows) - 1; i >= 0; i-- { // oldest first
 		r := rows[i]
-		if r.Via != "" {
+		if r.Via != "" || held.holds(&r.Record) {
 			continue
 		}
 		r.Archive, r.Computer, r.ClientIP, r.ClientFwd = "", "", "", "" // the address a call came from stays here
@@ -164,6 +168,13 @@ func KeepShared(d SharedDay) error {
 	if d.Name != "" && d.Day >= latestDay(d.Computer) {
 		edit.WriteAtomic(nameFile(d.Computer), []byte(d.Name))
 	}
+	// Keep unchanged days cached even when sync replaces a single day.
+	next := make(passedFrom)
+	if prev := passedAs.Load(); prev != nil {
+		next = maps.Clone(*prev)
+		delete(next, f)
+	}
+	passedAs.Store(&next)
 	return os.Chmod(f, 0o600)
 }
 

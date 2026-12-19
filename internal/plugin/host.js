@@ -2194,7 +2194,7 @@ const signsIn = (spec) => [...new Set(hooks.filter((h) => h.spec === spec && h.h
 // tools it gives (toolList).
 function withProviders(l) {
   const tools = l.error ? [] : toolList(l.spec)
-  if (tools.length) l = { ...l, tools }
+  if (tools.length) l = { ...l, tools, ...(asksSkills(l.spec) ? { readsSkills: true } : {}) }
   const searches = l.error ? [] : searchList(l.spec)
   if (searches.length) l = { ...l, searches }
   const ids = l.error ? [] : signsIn(l.spec)
@@ -2404,7 +2404,59 @@ function toolParts(out) {
   return null
 }
 
-async function runTool({ spec, name, args, ms, agent }, signal) {
+// asksSkills says the plugin spec's package.json lists "skills:read" in
+// magpie.permissions: its tools are then told the Library skills the
+// calling agent is given (toolSkills). Read once a plugin.
+const skillsAsked = new Map()
+function asksSkills(spec) {
+  if (skillsAsked.has(spec)) return skillsAsked.get(spec)
+  const h = hooks.find((x) => x.spec === spec && x.target)
+  let yes = false
+  if (h) {
+    const dir = fs.statSync(h.target, { throwIfNoEntry: false })?.isDirectory() ? h.target : path.dirname(h.target)
+    const perms = readJSON(path.join(dir, "package.json"))?.magpie?.permissions
+    yes = Array.isArray(perms) && perms.includes("skills:read")
+  }
+  skillsAsked.set(spec, yes)
+  return yes
+}
+
+// SKILL_MAX is the most of a SKILL.md ctx.readSkill gives, as magpie
+// reads one for a remote agent (readSkillsMax)
+const SKILL_MAX = 1 << 20
+
+// toolSkills is what a tool's ctx says of the Library skills the calling
+// agent is given, for a plugin that asked (asksSkills), from what magpie
+// sent with the call: skills, a list of {name, description, source,
+// manual}, null when they couldn't be read (skillsError says why); and
+// readSkill(name), the text of a listed skill's SKILL.md. Nothing here
+// writes: the SKILL.md's path stays in the host, read for a name listed
+// only.
+function toolSkills(spec, skills, skillsError) {
+  if (!asksSkills(spec)) return {}
+  const list = Array.isArray(skills) ? skills : null
+  const files = new Map((list ?? []).map((s) => [s.name, s.file]))
+  return {
+    skills: list && list.map((s) => Object.freeze({ name: s.name, description: s.description ?? "", source: s.source ?? "", manual: !!s.manual })),
+    skillsError: list ? "" : String(skillsError || "the Library's skills couldn't be read"),
+    async readSkill(name) {
+      if (!list) throw new Error(String(skillsError || "the Library's skills couldn't be read"))
+      const file = files.get(String(name))
+      if (!file) throw new Error(`no skill ${name} is given to this agent`)
+      const fh = await fs.promises.open(file, "r")
+      try {
+        const buf = Buffer.alloc(SKILL_MAX + 1)
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+        if (bytesRead > SKILL_MAX) throw new Error(`${name}'s SKILL.md is over ${SKILL_MAX >> 20} MB`)
+        return buf.subarray(0, bytesRead).toString("utf8")
+      } finally {
+        await fh.close()
+      }
+    },
+  }
+}
+
+async function runTool({ spec, name, args, ms, agent, skills, skillsError }, signal) {
   const def = toolsOf(spec).get(name)
   if (!def) throw new Error(`${spec} has no tool ${name}`)
   args = parsedArgs(name, def.args, args)
@@ -2414,6 +2466,7 @@ async function runTool({ spec, name, args, ms, agent }, signal) {
     sessionID: "", messageID: "", callID: "", agent: agent ?? "",
     directory, worktree: directory, abort,
     metadata() {},
+    ...toolSkills(spec, skills, skillsError),
   }
   const out = await Promise.race([
     Promise.resolve().then(() => def.execute(args, ctx)),
@@ -2732,6 +2785,9 @@ async function info(id, key, strict, limit, quiet, signal, refresh, local) {
     npm: cfg?.npm ?? md?.npm,
     api: cfg?.api ?? md?.api,
     website: websiteOf(cfg?.website),
+    // magpie's own field: the page where the provider's API keys are made,
+    // as the config hook gives it (the auth hook's own goes over it)
+    keysUrl: keysUrlOf(cfg?.keysUrl),
     // magpie's own field: the plugin serves a decision API (System One)
     // for this provider, asked at its base /systemone through its fetch
     decide: cfg?.decide === true,
@@ -2773,6 +2829,7 @@ async function info(id, key, strict, limit, quiet, signal, refresh, local) {
         ...(m.modalities?.output ? { output: modalities(m.modalities.output) } : {}),
       },
       variants: m.variants ?? was?.variants ?? {},
+      ...(m.multiAgentVersion === "v1" ? { multiAgentVersion: "v1" } : {}),
       // what the config itself says of the model's sampling, as Factory's
       // config models say temperature of their OpenAI route (plugins#154)
       ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
@@ -3207,6 +3264,23 @@ function websiteOf(v) {
   }
 }
 
+// keysUrlOf is the page a plugin names where its provider's API keys are
+// made, magpie's own field: shown beside the key's field as "Get a key",
+// and opened only once the user has seen the host it goes to
+// (openKeysPage in app.js). Only an absolute http(s) URL with a host and
+// no user name or password is carried: https://vendor.com@elsewhere.net
+// reads as the vendor's page and is elsewhere's.
+function keysUrlOf(v) {
+  const s = typeof v === "string" ? v.trim() : ""
+  if (!s || s.length > 2048) return ""
+  try {
+    const u = new URL(s)
+    return (u.protocol === "https:" || u.protocol === "http:") && u.hostname && !u.username && !u.password ? u.href : ""
+  } catch {
+    return ""
+  }
+}
+
 // concurrencyOf is how many requests the plugin says each of its accounts
 // takes at once, magpie's own field: the auth hook's maxConcurrency, else
 // package.json's magpie.maxConcurrency. A whole number over 0, else none
@@ -3384,6 +3458,9 @@ function rowOf(id, a, keys, stored, p, own) {
     npm: p.npm ?? "",
     api: p.api ?? "",
     website: p.website ?? "",
+    // where its API keys are made: the auth hook's keysUrl, else its
+    // config's (keysUrlOf)
+    keysUrl: keysUrlOf(a.auth.keysUrl) || p.keysUrl || "",
     methods: methods(a.auth),
     single: a.auth.single === true,
     // its accounts can be brought in from a file (auth.import), and which
@@ -3459,6 +3536,7 @@ function rowOf(id, a, keys, stored, p, own) {
         released: m.release_date ?? "",
         cost: m.cost,
         variants: Object.keys(m.variants ?? {}),
+        agentsV1: m.multiAgentVersion === "v1",
         free: m.free === true,
         // what a request costs of the plan's credits, as a multiple,
         // and before a discount running now (Qoder's price_factor)
@@ -3600,7 +3678,12 @@ let nextSession = 1
 // again is the account a sign-in is started for from its row ("Sign in
 // again", `magpie plugin login --account`): the sign-in still goes to a new
 // account (account "new"), and settle keeps it there only when it is that
-// account.
+// account. Its plugin is handed a copy of that account's saved sign-in
+// (magpie's own field, which OpenCode doesn't give: authorize(inputs,
+// { signal, account })), so a method may change one thing of it and keep
+// the rest: Loomy's web session for its check-in, which went stale on its
+// own while the gateway session it chats with still worked, had no way in
+// but a whole new sign-in by SMS (plugins#2764).
 async function authorize({ provider, method, inputs, account, again, proxy }, signal) {
   const m = authOf(provider).methods[method]
   if (!m) throw new Error(`no sign-in method ${method} for ${provider}`)
@@ -3611,7 +3694,7 @@ async function authorize({ provider, method, inputs, account, again, proxy }, si
   // auth login) calls, and a plugin told so asks its questions on the
   // terminal, magpie's stdin here (opencode-antigravity-auth waited on its
   // "Project ID" prompt, the sign-in never starting)
-  const a = await signingIn(signal, proxy ?? "", provider, key, () => m.authorize(m.prompts?.length ? inputs ?? {} : undefined, { signal }))
+  const a = await signingIn(signal, proxy ?? "", provider, key, () => m.authorize(m.prompts?.length ? inputs ?? {} : undefined, signInCtx(provider, again, signal)))
   if (signal?.aborted) throw abortedSignIn()
   // a plugin that can't start the sign-in may say why as an api method's
   // authorize does ({ type: "failed", error }) rather than throw; with no
@@ -3626,6 +3709,15 @@ async function authorize({ provider, method, inputs, account, again, proxy }, si
   // Grok Build's `grok login` opens it on macOS and Windows, and magpie's
   // opening it too showed it twice (andyfmyth on X)
   return { ok: true, session, url: a.url ?? "", instructions: a.instructions ?? "", method: a.method, opened: a.opened === true }
+}
+
+// signInCtx is what a plugin's authorize is handed beside its inputs: the
+// signal, and for a sign-in again (again) a copy of that account's saved
+// sign-in, never another account's or another provider's.
+function signInCtx(provider, again, signal) {
+  const was = againOf(provider, again)
+  const account = was ? authCopy(was) : undefined
+  return { signal, ...(account ? { account } : {}) }
 }
 
 // failed is a sign-in's failure, with why, where the plugin tells it
@@ -3701,9 +3793,11 @@ function importOf(auth) {
 // container above all, gets it from magpie's sign-in rather than a shell:
 //   auth.cli.name: the CLI, as the sign-in names it ("Installing {name}…").
 //   auth.cli.installed(): whether it is on this machine now.
-//   auth.cli.install({ signal }): installs it, resolving once it is there;
-//     magpie's sign-in starts this when installed() is false, then asks
-//     the method's authorize.
+//   auth.cli.install({ signal, progress }): installs it, resolving once it
+//     is there; magpie's sign-in starts this when installed() is false,
+//     then asks the method's authorize. progress(done, total) says how
+//     many bytes of how many (0 when unknown) it has downloaded, which
+//     the sign-in shows.
 //   auth.cli.manual: how a person installs it, told when install fails.
 function cliOf(auth) {
   const c = auth?.cli
@@ -3725,13 +3819,66 @@ async function cliInstalled({ provider }) {
 }
 
 // installCli runs the plugin's installer through the proxy the
-// subscription's requests take (#1663), ended when magpie gives it up
+// subscription's requests take (#1663), ended when magpie gives it up.
+// What it says of its download goes to magpie as {event: "cliProgress",
+// provider, done, total}, four times a second at most, its newest count
+// always, before the install's answer.
 async function installCli({ provider, proxy }, signal) {
   const c = cliHook(provider)
-  const step = via.run(proxy ?? "", () => c.install({ signal }))
-  await (signal ? bounded(Promise.resolve(step), signal) : step)
+  const progress = cliProgressTo(provider, signal)
+  const step = via.run(proxy ?? "", () => c.install({ signal, progress }))
+  try {
+    await (signal ? bounded(Promise.resolve(step), signal) : step)
+  } finally {
+    progress.end()
+  }
   if (signal?.aborted) throw new DOMException("the install was cancelled", "AbortError")
   return null
+}
+
+const cliProgressEvery = 250
+
+// cliProgressTo is the progress(done, total) an install is handed: each
+// count goes to magpie at once, or, within a quarter second of the last
+// one sent, once that quarter second is up, so the newest count always
+// gets there even when the download stalls after it. end() sends what is
+// still held and stops it.
+function cliProgressTo(provider, signal) {
+  let last = 0
+  let sent = -1
+  let held = null
+  let timer = null
+  let ended = false
+  const flush = () => {
+    timer = null
+    if (!held || ended || signal?.aborted) return
+    const [done, total] = held
+    held = null
+    last = Date.now()
+    sent = done
+    send({ event: "cliProgress", provider, done, total })
+  }
+  const tell = (done, total) => {
+    if (ended || signal?.aborted) return
+    const d = Number(done)
+    const n = Number(total)
+    if (!Number.isFinite(d) || d < 0) return
+    held = [Math.floor(d), Number.isFinite(n) && n > 0 ? Math.floor(n) : 0]
+    if (held[0] === sent) {
+      held = null
+      return
+    }
+    if (timer) return
+    const wait = last + cliProgressEvery - Date.now()
+    if (wait <= 0) flush()
+    else timer = setTimeout(flush, wait)
+  }
+  tell.end = () => {
+    if (timer) clearTimeout(timer)
+    flush()
+    ended = true
+  }
+  return tell
 }
 
 async function importFiles({ provider, texts, proxy }, signal) {
@@ -3770,7 +3917,7 @@ async function apiKey({ provider, method, inputs, key, account, again, proxy }, 
     await setAuth(at, { type: "api", key, ...md })
     return { ok: true, provider, account: await settle(provider, at, to) }
   }
-  const r = await signingIn(signal, proxy ?? "", provider, at, () => m.authorize(inputs ?? {}, { signal }))
+  const r = await signingIn(signal, proxy ?? "", provider, at, () => m.authorize(inputs ?? {}, signInCtx(provider, again, signal)))
   if (signal?.aborted) throw abortedSignIn()
   if (!r || r.type !== "success") return failed(r)
   // nothing to keep: no key typed, and the plugin's authorize gave none
@@ -4283,6 +4430,7 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
   const ids = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : [])
   return {
     ...(u.notRead === true ? { notRead: true } : {}),
+    ...(u.kind === "subscription" || u.kind === "plan" || u.kind === "balance" ? { kind: u.kind } : {}),
     plan: text(u.plan),
     until: when(u.until),
     renew: u.renew === "auto" || u.renew === "off" ? u.renew : "",

@@ -9,7 +9,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
-// A local model (internal/pii, Settings → Privacy's "Find with a local
+// A local model (internal/pii, Settings → Privacy & Security's "Find with a local
 // model") finds what no rule can: a name or an address in free text, a
 // password with no password= before it. Its spans are masked beside the
 // rules', under the same switches: a name, an address, a phone number, an
@@ -53,7 +53,8 @@ func modelCat(kind string) string {
 // spaces the model takes in with a word (and a Chinese name of what it
 // ran on into, zhTrim), and with what it gets wrong often left out
 // (modelTakes); and the Chinese names it missed (zhNameSpans: only
-// nicknames where the model finds names itself, o.NamesByModel).
+// nicknames where the model finds names itself, o.NamesByModel, and the
+// names a text declares, with their repeats: name_context.go).
 func modelSpans(s string, o Options) []span {
 	if o.Model == nil || !o.covers(catPersonal) && len(o.found[s]) == 0 {
 		return nil
@@ -112,6 +113,10 @@ func modelSpans(s string, o Options) []span {
 			}
 		}
 		out = append(out, zhNameSpans(s, person, o.NamesByModel)...)
+		if o.NamesByModel {
+			out = append(out, declaredChineseNameSpans(s)...)
+			out = append(out, requestChineseNameSpans(s, o.names)...)
+		}
 	}
 	return out
 }
@@ -179,13 +184,13 @@ func modelTakes(kind, v string) bool {
 	}
 	switch kind {
 	case "SECRET":
-		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v)
+		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v) && !mathValue(v)
 	case "PERSON":
 		// (an ordinary Chinese word, 文案 or 关键词, is left where it is
 		// read: zhWordNotName)
 		return utf8.RuneCountInString(v) >= 2 && strings.IndexFunc(v, unicode.IsLetter) >= 0 && !snakeWord(v)
 	case "ACCOUNT":
-		return !madeID(v)
+		return !madeID(v) && !mathValue(v)
 	case "EMAIL":
 		// as the rule's: a file's name (icon@2x.png) or an example's is no
 		// address, nor a host's name with no @ (eu.stg.acme.io), nor a
@@ -314,6 +319,9 @@ func withModel(o Options, texts []string) Options {
 	if len(ask) == 0 {
 		return o
 	}
+	if o.Personal && o.NamesByModel {
+		o.names = declaredChineseNames(ask)
+	}
 	o.found = make(map[string][]Found, len(ask))
 	o.extra = make([]map[string][]Found, len(o.ExtraModels))
 	if o.Model != nil {
@@ -411,7 +419,7 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 		}
 		return strings.Trim(v, digits) != "" || cued(s, a, accountCues)
 	case "PHONE":
-		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || unicode.IsLetter(rune(v[0])) ||
+		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || mathValue(v) || unicode.IsLetter(rune(v[0])) ||
 			notOnePhone(s, a, v) || amountOrCount(s, a, b) || idWordBefore(s, a, false) {
 			return false
 		}

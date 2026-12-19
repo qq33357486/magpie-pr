@@ -54,7 +54,7 @@ try { if (localStorage.getItem("magpie.maskDays") === "30") maskDays = 30; } cat
 let maskDrawn = "";   // what the card says, so a redraw that changes nothing is skipped
 let maskKeyRead = false; // the address's key=, a masked call opened from the tray panel
 // the list: by request or by value, and what it is narrowed to
-const maskL = { mode: "req", facet: "", kind: "", agent: "", provider: "", q: "", records: [], more: false, unknown: false, busy: false, error: "", read: false };
+const maskL = { mode: "req", facet: "", kind: "", agent: "", provider: "", q: "", records: [], more: false, unknown: false, busy: false, error: "", read: false, reqKey: "", hideAllowed: false, valValues: null, valUnknown: false, valBusy: false, valError: "", valKey: "" };
 let maskO = null;     // the request open, while it is
 
 // maskLoad reads the summary for the days shown, when what is kept is
@@ -99,7 +99,8 @@ function maskPageLoad(force) {
   maskDrawAll();
   const sum = maskLoad(force)?.then(() => { drawMaskCard(); drawMaskList(); });
   const recs = maskL.read && force ? maskRefresh() : maskL.read ? null : maskFetch();
-  return Promise.all([sum, recs]);
+  const vals = maskL.mode === "val" ? maskValSync(!!force) : null;
+  return Promise.all([sum, recs, vals]);
 }
 function maskDrawAll() {
   drawMaskCard();
@@ -110,7 +111,8 @@ function maskDrawAll() {
 setInterval(() => {
   if (view !== "masking" || document.hidden) return;
   maskLoad(true)?.then(() => { drawMaskCard(); if (maskL.mode === "val" || !maskO) drawMaskList(); });
-  if (!maskL.busy) maskRefresh();
+  if (maskL.mode === "val") { if (!maskL.valBusy && maskValNeedsFetch()) maskValFetch(true); }
+  else if (!maskL.busy) maskRefresh();
 }, 15000);
 
 // ---- the card: how much was kept, and where it went ----
@@ -134,26 +136,30 @@ function drawMaskCard() {
   const head = el("div", "msk-head"), words = el("div", "msk-title");
   words.append(el("h2", "", t("Kept from vendors")),
     el("span", "msk-sub", on ? t("Masked on this computer before each request left it, and put back in each answer") : t("Masking is off: requests go to vendors as they are")));
-  head.append(words, el("span", "grow"));
+  // the controls go under the words together, never one beside a
+  // squeezed title and the rest a row lower (Datenschutz & Sicherheit)
+  const acts = el("div", "msk-acts");
+  head.append(words, el("span", "grow"), acts);
   if (!on) {
     const b = el("button", "text", t("Turn on masking"));
     b.type = "button";
     b.onclick = maskTurnOn;
-    head.append(b);
+    acts.append(b);
   } else {
     // back to its settings (netube99 on X), unless Turn off goes there
     if (!maskSettings().redactWords?.length) {
       const set = el("button", "link", t("Settings") + " › " + $("#setTab-privacy").textContent);
       set.type = "button";
       set.onclick = (e) => openSettingsAt(e, "privacy", "#redactList .row");
-      head.append(set);
+      acts.append(set);
     }
-    head.append(maskOffButton());
+    acts.append(maskOffButton());
   }
-  if (sum?.requests || maskDays === 30) head.append(segs([["7", t("7 days")], ["30", t("30 days")]], String(maskDays), (v) => {
+  if (sum?.requests || maskDays === 30) acts.append(segs([["7", t("7 days")], ["30", t("30 days")]], String(maskDays), (v) => {
     maskDays = +v;
     try { localStorage.setItem("magpie.maskDays", v); } catch {}
     maskLoad(true)?.then(() => { drawMaskCard(); drawMaskList(); });
+    if (maskL.mode === "val") maskValSync();
   }));
   box.append(head);
   const band = el("div", "msk-band");
@@ -197,7 +203,7 @@ function maskOffCard(box) {
   b.type = "button";
   b.onclick = maskTurnOn;
   const also = el("span", "msk-also");
-  const link = el("button", "text", t("Settings › Privacy"));
+  const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
   link.onclick = (e) => openSettingsAt(e, "privacy");
   also.append(el("span", "", t("You can also change it in")), link);
@@ -216,7 +222,7 @@ function maskNone() {
     return box;
   }
   box.append(el("span", "", t("Only keys, passwords and tokens are masked now, and a request that carries one shows here as it goes. Emails and phone numbers are masked once Mask personal data is on, in")));
-  const link = el("button", "text", t("Settings › Privacy"));
+  const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
   link.onclick = (e) => openSettingsAt(e, "privacy");
   box.append(" ", link);
@@ -255,7 +261,7 @@ function maskChecked(sum) {
 }
 // the way off, beside the way on (ZekeXiao on X: "脱敏好像只有一个打开
 // 开关，不能关？"). Both switches go off at once. Your own words mask with neither
-// on, and only Settings › Privacy can take them out, so with words the
+// on, and only Settings › Privacy & Security can take them out, so with words the
 // button opens it there, and says so, rather than leave the page
 // saying off while words still mask
 function maskOffButton() {
@@ -263,7 +269,7 @@ function maskOffButton() {
   const b = el("button", "text", t(words ? "Turn off in Settings" : "Turn off masking"));
   b.type = "button";
   if (words) {
-    b.title = t("Your own masked words still mask until you take them out, in Settings › Privacy");
+    b.title = t("Your own masked words still mask until you take them out, in Settings › Privacy & Security");
     b.onclick = (e) => openSettingsAt(e, "privacy");
     return b;
   }
@@ -482,20 +488,80 @@ function maskQBox() {
   };
   return q;
 }
+// By value's own query (/api/masking/seen): needed when searching, hiding
+// Never-mask entries, or narrowing past the summary's top-60 cap
+function maskValNeedsFetch() {
+  if (maskL.facet === "blocked") return false;
+  if (maskL.q || maskL.hideAllowed) return true;
+  return !!(maskL.kind || maskL.facet) && !!maskSum && maskSum.distinct > (maskSum.values?.length || 0);
+}
+function maskValQuery() {
+  const q = new URLSearchParams({ days: String(maskDays) });
+  const f = maskL.facet;
+  if (maskL.kind) q.set("kind", maskL.kind);
+  else if (f === "secret") q.set("kind", MASK_SECRET_KINDS.join(","));
+  if (f === "rule" || f === "model") q.set("by", f);
+  if (maskL.q) q.set("q", maskL.q);
+  if (maskL.hideAllowed) q.set("hide", "allowed");
+  return "masking/seen?" + q;
+}
+let maskValSeq = 0;
+function maskValSync(quiet) {
+  if (!maskValNeedsFetch()) {
+    maskValSeq++;
+    Object.assign(maskL, { valValues: null, valUnknown: false, valBusy: false, valError: "", valKey: "" });
+    drawMaskList();
+    return null;
+  }
+  const key = maskValQuery();
+  if (!quiet && maskL.valKey === key && !maskL.valBusy && !maskL.valError) {
+    drawMaskList();
+    return null;
+  }
+  return maskValFetch(quiet);
+}
+function maskValFetch(quiet) {
+  const seq = ++maskValSeq, url = maskValQuery();
+  maskL.valKey = url;
+  maskL.valError = "";
+  if (!quiet) {
+    maskL.valBusy = true;
+    drawMaskList();
+  }
+  return api(url)
+    .then((r) => {
+      if (seq !== maskValSeq) return;
+      if (Array.isArray(r?.values)) {
+        maskL.valValues = r.values;
+        maskL.valUnknown = !!r.unknown;
+      } else {
+        maskL.valValues = null;
+        maskL.valUnknown = false;
+      }
+    })
+    .catch((e) => { if (seq === maskValSeq) maskL.valError = e.message; })
+    .finally(() => {
+      if (seq !== maskValSeq) return;
+      maskL.valBusy = false;
+      drawMaskList();
+    });
+}
 // maskNarrow: the list for other filters, read again from the start
 function maskNarrow(change) {
   Object.assign(maskL, change);
   maskDrawn = "";
   drawMaskCard();
+  if (maskL.mode === "val" && !("agent" in change) && !("provider" in change)) return maskValSync();
   return maskFetch();
 }
 let maskSeq = 0;
 function maskFetch(more) {
-  const seq = ++maskSeq;
+  const seq = ++maskSeq, url = maskQuery(more ? maskL.records.at(-1)?.key : 0);
+  if (!more) maskL.reqKey = url;
   maskL.busy = true;
   maskL.error = "";
   drawMaskList();
-  return api(maskQuery(more ? maskL.records.at(-1)?.key : 0))
+  return api(url)
     .then((r) => {
       if (seq !== maskSeq) return;
       const got = r?.records || [];
@@ -534,7 +600,13 @@ function drawMaskList() {
   const qf = maskQField, typing = qf && document.activeElement === qf, [qa, qb] = typing ? [qf.selectionStart, qf.selectionEnd] : [];
   box.replaceChildren();
   const bar = el("div", "msk-bar");
-  bar.append(segs([["req", t("By request")], ["val", t("By value")]], maskL.mode, (v) => { maskL.mode = v; drawMaskList(); }));
+  bar.append(segs([["req", t("By request")], ["val", t("By value")]], maskL.mode, (v) => {
+    if (maskL.mode === v) return;
+    maskL.mode = v;
+    if (v === "val") maskValSync();
+    else if (maskL.reqKey !== maskQuery(0)) maskFetch();
+    else drawMaskList();
+  }));
   const live = el("span", "msk-live");
   live.title = t("Read again every 15 seconds while this page is open");
   live.append(el("i"), el("span", "", t("Live")));
@@ -557,10 +629,17 @@ function drawMaskList() {
     if (maskL.provider && !items.some((x) => x.id === maskL.provider)) items.unshift({ id: maskL.provider, ...maskWho(maskL.provider, "provider") });
     provCombo("provPick", pv, { items, value: maskL.provider, all: "Every provider", head: "Provider", pick: (v) => maskNarrow({ provider: v || "" }) });
     bar.append(pv);
-    bar.append(maskQBox());
+  } else {
+    const hide = el("button", "sess-pick msk-hide-allow" + (maskL.hideAllowed ? " set" : ""));
+    hide.type = "button";
+    hide.setAttribute("aria-pressed", String(!!maskL.hideAllowed));
+    hide.append(el("span", "", t("Hide Never mask")));
+    hide.onclick = () => maskNarrow({ hideAllowed: !maskL.hideAllowed });
+    bar.append(hide);
   }
+  bar.append(maskQBox());
   box.append(bar);
-  if (typing && maskL.mode === "req") {
+  if (typing) {
     qf.focus({ preventScroll: true });
     try { qf.setSelectionRange(qa, qb); } catch {}
   }
@@ -631,7 +710,8 @@ async function maskClear() {
   maskClearing = false;
   if (maskO) maskOneClose();
   maskSeq++;
-  Object.assign(maskL, { records: [], more: false, busy: false, read: false, error: "" });
+  maskValSeq++;
+  Object.assign(maskL, { records: [], more: false, busy: false, read: false, error: "", reqKey: "", valValues: null, valUnknown: false, valBusy: false, valError: "", valKey: "" });
   maskDrawn = "";
   return maskPageLoad(true);
 }
@@ -721,26 +801,50 @@ function maskRecordRow(r) {
   return row;
 }
 
-// the values masked most, as the summary ranks them: what a facet can
-// narrow them by; one opens the requests with its kind, and a right-click
-// opens the same menu as a value in one request
+// the values masked most, as the summary ranks them: what a facet, a
+// search or Hide Never mask narrows them by; one opens the requests with
+// its kind, and a right-click opens the same menu as a value in one request
 function maskValueList(box, sum) {
   const f = maskL.facet;
-  const vs = (sum?.values || []).filter((v) => (!maskL.kind || v.kind === maskL.kind) && (f !== "secret" || MASK_SECRET_KINDS.includes(v.kind)) && (f !== "rule" && f !== "model" || v.by === f) && f !== "blocked");
-  if (!sum) return void box.append(el("div", "msk-none", t("Loading…")));
-  if (!vs.length) return void box.append(el("div", "msk-none", sum.values?.length ? t("Nothing masked matches these filters") : t("Nothing masked yet")));
+  const filtered = !!(maskL.facet || maskL.kind || maskL.hideAllowed);
+  const unseen = () => el("div", "msk-qnote", t("magpie remembers masked values only while it runs, so values from before it last started aren't searched"));
+  if (maskL.valError) return void box.append(el("div", "msk-none err", t(maskL.valError)));
+  const needs = maskValNeedsFetch();
+  const fromServer = needs && Array.isArray(maskL.valValues);
+  if (!fromServer && !sum) return void box.append(el("div", "msk-none", t("Loading…")));
+  if (maskL.q && !fromServer && maskL.valBusy) return void box.append(el("div", "msk-none", t("Loading…")));
+  const matchesFacet = (v) => (!maskL.kind || v.kind === maskL.kind) && (f !== "secret" || MASK_SECRET_KINDS.includes(v.kind)) && (f !== "rule" && f !== "model" || v.by === f) && f !== "blocked";
+  const src = fromServer ? maskL.valValues : (sum?.values || []);
+  const byFacet = src.filter(matchesFacet);
+  const vs = maskL.hideAllowed ? byFacet.filter((v) => !v.allowed) : byFacet;
+  if (!vs.length) {
+    if (maskL.q && !maskL.valBusy) {
+      const none = el("div", "msk-none msk-qnone");
+      none.append(el("div", "", t("No masked value has “{q}” in it", { q: maskL.q })));
+      if (filtered) none.append(el("div", "msk-qsub", t("Only the values these filters show were searched")));
+      box.append(none);
+      if (maskL.valUnknown) box.append(unseen());
+      return;
+    }
+    if (maskL.hideAllowed && !maskL.q && (sum?.values || []).some((v) => matchesFacet(v) && v.allowed)) {
+      return void box.append(el("div", "msk-none", t("All of these values are on Never mask")));
+    }
+    return void box.append(el("div", "msk-none", maskL.valBusy ? t("Loading…") : (sum?.values?.length ? t("Nothing masked matches these filters") : t("Nothing masked yet"))));
+  }
   const head = el("div", "msk-vhead");
   head.append(el("span", "", t("Masked most")), el("span", "grow"), el("span", "", t("Point at one to see what it was")));
   const list = el("div", "list msk-vals"), max = vs[0].n || 1;
   for (const [i, v] of vs.entries()) {
-    const c = el("button", "msk-vrow"), sh = maskShape(v.head, v.len), bar = el("span", "bar"), fill = el("i");
+    const c = el("button", "msk-vrow" + (v.allowed ? " allowed" : "")), sh = maskShape(v.head, v.len), bar = el("span", "bar"), fill = el("i");
     c.type = "button";
-    c.setAttribute("aria-label", maskKindName(v.kind) + " " + sh);
+    c.setAttribute("aria-label", maskKindName(v.kind) + " " + sh + (v.allowed ? ", " + t("No longer masked") : ""));
     fill.style.width = Math.max(3, (100 * v.n) / max) + "%";
     bar.append(fill);
     const kind = el("span", "k");
     kind.append(maskDot(v.kind), el("span", "", maskKindName(v.kind)));
-    c.append(el("span", "i", String(i + 1).padStart(2, "0")), el("span", "sh", sh), kind, el("span", "by", maskByName(v.by)), bar, el("span", "x", fmtN(v.n)));
+    c.append(el("span", "i", String(i + 1).padStart(2, "0")), el("span", "sh", sh), kind, el("span", "by", maskByName(v.by)));
+    if (v.allowed) c.append(el("span", "msk-ign", t("No longer masked")));
+    c.append(bar, el("span", "x", fmtN(v.n)));
     maskTipOn(c, { p: v.p, kind: v.kind, by: v.by, gone: maskGone(v.restarted), meta: t(v.requests === 1 ? "In 1 request, {when}" : "In {n} requests, most recently {when}", { n: fmtN(v.requests), when: ago(v.last) }) });
     c.onclick = () => { maskL.mode = "req"; maskNarrow({ kind: v.kind, facet: "" }); };
     // a right-click opens a request's value menu here too (cxzlw on
@@ -748,11 +852,12 @@ function maskValueList(box, sum) {
     // knows it
     c.oncontextmenu = (e) => {
       e.preventDefault();
-      maskValue(v.p).then((s) => { if (typeof s === "string" && c.isConnected) maskValueMenu(c, { p: v.p, b: v.by }, { vals: maskValues }); });
+      maskValue(v.p).then((s) => { if (typeof s === "string" && c.isConnected) maskValueMenu(c, { p: v.p, b: v.by, allowed: !!v.allowed }, { vals: maskValues }); });
     };
     list.append(c);
   }
   box.append(head, list);
+  if (maskL.q && maskL.valUnknown) box.append(unseen());
 }
 
 // ---- one request: what it carried, what the vendor got, how ----
@@ -977,7 +1082,7 @@ function maskActsOn(mark, x, o) {
   };
 }
 // maskValueMenu: Copy puts the value itself on the clipboard; Never mask
-// adds it to Settings › Privacy's list of that name (/api/masking/allow,
+// adds it to Settings › Privacy & Security's list of that name (/api/masking/allow,
 // the same list), so new messages send it as written while the ones sent
 // before stay masked and the vendor's cache of them still matches
 // (redact's allowkept.go, NicoleS76448271 on X). A value of the user's
@@ -990,13 +1095,23 @@ function maskValueMenu(anchor, x, o) {
   const v = o.vals.get(x.p);
   if (typeof v !== "string") return;
   const s = prefs || state?.settings || {};
-  const had = (s.redactAllow || []).some((a) => a.trim().toLowerCase() === v.trim().toLowerCase());
+  const had = !!x.allowed || (s.redactAllow || []).some((a) => a.trim().toLowerCase() === v.trim().toLowerCase());
   const why = x.b === "word" ? t("One of your Masked words") : had ? t("In Never mask already") : "";
   openRowMenu(anchor, [
     { name: "Copy", icon: COPY_ICON, run: () => copy(v, "", null, t("Value copied")) },
     { name: "Never mask", icon: EYE, off: !!why, why, run: () => {
       writingPrefs(api("masking/allow", { p: x.p }))
-        .then((ns) => { prefs = ns; if (state) state.settings = ns; status(t("Sent as written in new messages; earlier ones stay masked, so the cache still holds"), "ok"); })
+        .then((ns) => {
+          prefs = ns; if (state) state.settings = ns;
+          for (const list of [maskSum?.values, maskL.valValues]) {
+            for (const item of list || []) if (item.p === x.p) item.allowed = true;
+          }
+          if (maskL.mode === "val" && !maskO) {
+            drawMaskList();
+            if (maskL.hideAllowed) maskValFetch(true);
+          }
+          status(t("Sent as written in new messages; earlier ones stay masked, so the cache still holds"), "ok");
+        })
         .catch((e) => status(t(e.message), "err"));
     } },
   ]);
@@ -1037,7 +1152,7 @@ function maskContent(r, o, info) {
   // a restart (rigentei on X, magpie in Docker)
   const hidden = !!r.hidden && !known && !r.blocked;
   const gone = !snips || r.blocked ? ""
-    : hidden ? (gatewayMode ? t("magpie keeps none of what requests said") : t("Show request content is off in Settings › Privacy: magpie keeps none of what requests said"))
+    : hidden ? (gatewayMode ? t("magpie keeps none of what requests said") : t("Show request content is off in Settings › Privacy & Security: magpie keeps none of what requests said"))
     : o.unread && !known ? t("magpie couldn't read this request's text or its values just now, so only what the vendor saw can be shown.")
     : snips.length ? (o.vals.size
       ? t("This request's whole text is no longer in memory: magpie keeps it for the newest requests only. The lines around each value are still here.")
@@ -1060,7 +1175,7 @@ function maskContent(r, o, info) {
   if (gone) {
     const p = sec.appendChild(el("p", "msk-gone", gone));
     if (hidden && !gatewayMode) {
-      const go = el("button", "text", t("Settings › Privacy"));
+      const go = el("button", "text", t("Settings › Privacy & Security"));
       go.type = "button";
       go.onclick = (e) => openSettingsAt(e, "privacy", "#hideRequestTextRow");
       p.append(" ", go);

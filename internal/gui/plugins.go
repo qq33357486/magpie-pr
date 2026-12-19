@@ -47,6 +47,10 @@ type pluginSubJSON struct {
 	// Accounts.
 	Keys   bool `json:"keys,omitempty"`
 	Models int  `json:"models"`
+	// KeysURL is where the plugin says its API keys are made (auth.keysUrl,
+	// else its config's), linked beside the key's field; the page opens it
+	// only once the user has confirmed its host (openKeysPage)
+	KeysURL string `json:"keysUrl,omitempty"`
 	// Importable says its accounts can be brought in from a file
 	// (auth.import); ImportFrom(s) is which file, as the plugin says it
 	Importable  bool              `json:"importable,omitempty"`
@@ -112,6 +116,7 @@ func pluginSubs() []pluginSubJSON {
 			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Keys: pp.TakesAPIKey() && len(pp.Accounts) > 0 && !slices.ContainsFunc(pp.Accounts, func(a plugin.Account) bool { return a.Type != "api" }), Models: len(pp.Models), Options: opts,
 			Importable: pp.Importable, ImportFrom: pp.ImportFrom, ImportFroms: pp.ImportFroms,
 			Risk: risk, RiskNote: note,
+			KeysURL: pp.KeysURL,
 		})
 	}
 	return out
@@ -155,9 +160,13 @@ type pluginEntryJSON struct {
 	// Looked is when npm or its repository was last asked for its newest
 	// version, and whether that ask got an answer: its page's Last checked
 	Looked *plugin.Look `json:"looked,omitempty"`
-	// Auto is whether magpie updates it by itself (plugin.AutoUpdates):
-	// the user's own choice (Entry's autoUpdate), else magpie's default
-	Auto bool `json:"auto"`
+	// Auto is whether magpie updates it by itself now (plugin.AutoUpdates):
+	// never while it is turned off. AutoWanted is what its Automatic
+	// updates switch shows (plugin.AutoUpdateWanted): the user's own
+	// choice (Entry's autoUpdate), else magpie's default, on or off the
+	// plugin, so a click on a turned-off one's switch sticks
+	Auto       bool `json:"auto"`
+	AutoWanted bool `json:"autoWanted"`
 	// Pinned is whether its spec names a version (plugin.Pinned): it
 	// stays at it, and takes no automatic updates choice
 	Pinned bool `json:"pinned,omitempty"`
@@ -396,7 +405,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		pending[wt.Spec] = wt
 	}
 	for _, e := range l.Plugins {
-		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), Pinned: plugin.Pinned(e.Spec)}
+		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), AutoWanted: plugin.AutoUpdateWanted(e), Pinned: plugin.Pinned(e.Spec)}
 		if plugin.Gateway(plugin.Target(e.Spec)) != "" {
 			j.IsGateway = true
 			j.GatewayOnly = plugin.GatewayOnly(plugin.Target(e.Spec))

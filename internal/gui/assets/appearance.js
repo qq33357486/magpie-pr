@@ -19,8 +19,9 @@ window.lookPaint = async function () {
     if (!st) document.head.append((st = Object.assign(document.createElement("style"), { id: "lookCSS" })));
     st.textContent = r.css || "";
     if (r.mark) markApp(r.mark);
-    // the accent is in the panel's tint and the title bar too
-    if (typeof tintPanel == "function") tintPanel(0);
+    // shown everywhere in one frame (app.js themeSwap), the panel's tint and
+    // the title bar too
+    window.themeSwap?.();
   } catch { /* the look stays as drawn */ }
 };
 
@@ -46,7 +47,12 @@ window.drawLook = function (s, keep) {
   $("#reduceMotionSegs").replaceChildren(segsOO(s.reduceMotion, (v) => savePrefs({ ...keep, reduceMotion: v })));
   $("#birdSegs").title = t("magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it");
   $("#birdSegs").replaceChildren(segsOO(!s.noBird, (v) => savePrefs({ ...keep, noBird: !v })));
-  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
+  // Routing savings reads On only while all of it shows: with a small
+  // card's × or the groups page's panel's Hide in force it reads Off, as
+  // their status line says to pick On here, which brings them back
+  // (settingsapi). It read On over a hidden panel, and On, picked
+  // already, looked like nothing to do (chen on Discord)
+  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings && !s.noSavingsCard && !s.noSavingsPanel, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
   drawAccent(s, keep);
   drawWallpaper(s);
 };

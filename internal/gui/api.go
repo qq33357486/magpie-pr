@@ -574,7 +574,7 @@ type settingsJSON struct {
 	// runs and what of it is in use (builtins.go)
 	Builtins []builtinJSON `json:"builtins"`
 	// PrivacyGroups are the rule packs of the plugins that are on:
-	// Settings › Privacy lists each under Mask personal data, with a
+	// Settings › Privacy & Security lists each under Mask personal data, with a
 	// switch for every category (pluginrules.go).
 	PrivacyGroups []privacyGroupJSON `json:"privacyGroups,omitempty"`
 	// ImageReader is the reader masking reads the text in images with
@@ -704,13 +704,13 @@ type settingsJSON struct {
 	// (RedactRouteTo): those whose every route is set to go unmasked
 	// (gateway.MaskRoute)
 	MaskRouteModels []modelRef `json:"maskRouteModels"`
-	// every masking setting as Settings › Privacy's Copy writes it
+	// every masking setting as Settings › Privacy & Security's Copy writes it
 	// (masking.ExportText), and its fingerprint (masking.Fingerprint),
 	// which two magpies that mask alike share; "" when nothing is masked
 	MaskingSet   string `json:"maskingSet"`
 	MaskingPrint string `json:"maskingPrint"`
 	// the providers the user set to Send requests unmasked
-	// (provider.SkipsRedaction), listed in Settings › Privacy, each a way
+	// (provider.SkipsRedaction), listed in Settings › Privacy & Security, each a way
 	// to its editor, so the switch is found from where masking is
 	// (CrazyMouse_TT on X)
 	UnmaskedProviders []modelRef `json:"unmaskedProviders"`
@@ -832,6 +832,9 @@ type settingsJSON struct {
 	// its share) out of the config at the last sync: too old for it
 	// (before 0.163.0-alpha.8), or of no known version (codex_async.go)
 	CodexAsyncHeld []agent.CodexReader `json:"codexAsyncHeld,omitempty"`
+	// whether the Codex app read it then, whose own experiment can turn
+	// background compaction off in its threads (agent.CodexAsyncApp)
+	CodexAsyncApp bool `json:"codexAsyncApp,omitempty"`
 	// the keys this machine's Codex config has that Codex reads before
 	// Long conversations (model_context_window,
 	// model_auto_compact_token_limit; agent.CodexCompactHeld), written
@@ -884,10 +887,12 @@ type searchAPIJSON struct {
 	URL    string `json:"url,omitempty"`
 	Ready  bool   `json:"ready"`
 	// Keys is how many keys it has, Pick how a search picks among them
-	// (provider.SearchPick*), and Quota whether what each has left can be
-	// read (gateway.SearchQuotas)
+	// (provider.SearchPick*), Depth is Tavily's search depth mode
+	// (provider.SearchDepth*, #10799), and Quota whether what each has left
+	// can be read (gateway.SearchQuotas)
 	Keys  int    `json:"keys,omitempty"`
 	Pick  string `json:"pick,omitempty"`
+	Depth string `json:"depth,omitempty"`
 	Quota bool   `json:"quota,omitempty"`
 	// Off: switched off, kept but never asked (#2286)
 	Off bool `json:"off,omitempty"`
@@ -970,7 +975,7 @@ func searchState(s *settingsJSON) {
 		if !a.Off {
 			listed[a.Vendor] = true
 		}
-		j := searchAPIJSON{Vendor: a.Vendor, Name: a.Name(), URL: a.URL, Ready: a.Ready(), Keys: len(a.Keys()), Pick: a.Pick, Quota: gateway.CanReadSearchQuota(a), Off: a.Off, Mix: a.Mix, Gone: provider.SearchPluginGone(a.Vendor)}
+		j := searchAPIJSON{Vendor: a.Vendor, Name: a.Name(), URL: a.URL, Ready: a.Ready(), Keys: len(a.Keys()), Pick: a.Pick, Depth: a.Depth, Quota: gateway.CanReadSearchQuota(a), Off: a.Off, Mix: a.Mix, Gone: provider.SearchPluginGone(a.Vendor)}
 		if a.Key != "" {
 			j.Key = a.MaskedKey()
 		}
@@ -1172,7 +1177,7 @@ func settingsState() settingsJSON {
 	}
 	s.CodexWarmed, s.ClaudeWarmed = latest(provider.CodexWarmed()), latest(provider.ClaudeWarmed())
 	s.CodexUsers, s.ClaudeUsers = loginUsers("codex"), loginUsers("claude")
-	s.CodexAsyncHeld = agent.CodexAsyncHeld()
+	s.CodexAsyncHeld, s.CodexAsyncApp = agent.CodexAsyncHeld(), agent.CodexAsyncApp()
 	s.CodexCompactKeys = codexKeysText(agent.CodexCompactHeld(""))
 	s.ClaudeCache = claudeCacheState()
 	s.ClaudeAttribution = agent.ClaudeAttribution("")
@@ -1429,7 +1434,7 @@ func staticSum(name string, root bool) (sum [32]byte, page []byte, ok bool) {
 		if err != nil {
 			return sum, nil, false
 		}
-		page = versionedPage(b)
+		page = servedPage(b)
 		sum = sha256.Sum256(page)
 	} else {
 		// hashed as it is read: ReadFile copied each file whole, ~10 MB
@@ -1458,6 +1463,48 @@ var staticSums sync.Map
 type staticFile struct {
 	sum  [32]byte
 	page []byte
+}
+
+// servedPage is the page as it is served: versionedPage's, with an import
+// map that names each of the UI's scripts by its content's hash too.
+func servedPage(page []byte) []byte {
+	page = versionedPage(page)
+	m := moduleMap()
+	at := bytes.Index(page, []byte("<script"))
+	if m == nil || at < 0 {
+		return page
+	}
+	tag := append(append([]byte(`<script type="importmap">`), m...), "</script>\n"...)
+	return append(page[:at:at], append(tag, page[at:]...)...)
+}
+
+// moduleMap is the page's import map: every script of the UI's, a module
+// it imports (import("./appearance.js")) included, by the address with its
+// content's hash, which revalidated has a browser keep for good. By their
+// bare names, the ~40 modules drawing Settings' rows were each asked for
+// again at every load, after the settings, a round trip apiece: on a link
+// to magpie web a tab's labels showed tenths of a second before their
+// switches and pickers (chen on Discord). A browser without import maps
+// asks for the bare names, as before.
+func moduleMap() []byte {
+	imports := map[string]string{}
+	fs.WalkDir(staticFS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return nil
+		}
+		if sum, _, ok := staticSum(p, false); ok {
+			imports["./"+p] = "./" + p + "?v=" + hex.EncodeToString(sum[:6])
+		}
+		return nil
+	})
+	if len(imports) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(map[string]any{"imports": imports})
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func versionedPage(page []byte) []byte {
@@ -4130,11 +4177,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// #2845)
 	mux.HandleFunc("POST /api/settings/search-api", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Vendor, Key, URL, Pick string
-			Remove                 bool
-			On                     *bool
-			Arrange                []string
-			Mix                    []string
+			Vendor, Key, Pick, Depth string
+			URL                      *string
+			Remove                   bool
+			On                       *bool
+			Arrange                  []string
+			Mix                      []string
 			// Append: the keys typed for an API added before go after its
 			// own, which stay, rather than in their place
 			Append bool
@@ -4142,6 +4190,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
+		}
+		// an omitted url keeps the saved base URL (pick/depth updates); an
+		// explicit empty url ("") resets it to the vendor's own
+		vendor := strings.ToLower(strings.TrimSpace(in.Vendor))
+		urlVal := ""
+		if in.URL != nil {
+			urlVal = *in.URL
+		} else if as := provider.StoredSearchAPIs(); len(as) > 0 {
+			if i := slices.IndexFunc(as, func(a provider.SearchAPI) bool { return a.Vendor == vendor }); i >= 0 {
+				urlVal = as[i].URL
+			}
 		}
 		var err error
 		switch {
@@ -4153,12 +4212,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			err = provider.RemoveSearchAPI(in.Vendor)
 		case in.On != nil:
 			err = provider.SwitchSearchAPI(in.Vendor, *in.On)
-		case in.Append && in.Key != "" && slices.ContainsFunc(provider.StoredSearchAPIs(), func(a provider.SearchAPI) bool { return a.Vendor == in.Vendor }):
-			if err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, URL: in.URL, Pick: in.Pick}); err == nil {
-				_, _, err = provider.AddSearchKeys(in.Vendor, in.Key)
+		case in.Append && in.Key != "" && slices.ContainsFunc(provider.StoredSearchAPIs(), func(a provider.SearchAPI) bool { return a.Vendor == vendor }):
+			if err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, URL: urlVal, Pick: in.Pick, Depth: in.Depth}); err == nil {
+				_, _, err = provider.AddSearchKeys(vendor, in.Key)
 			}
 		default:
-			err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, Key: in.Key, URL: in.URL, Pick: in.Pick})
+			err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, Key: in.Key, URL: urlVal, Pick: in.Pick, Depth: in.Depth})
 		}
 		if err != nil {
 			fail(rw, err)
@@ -4575,7 +4634,7 @@ func state() stateJSON {
 			aj.TwinCode = true
 		}
 		if a.Telemetry != nil {
-			// Settings › Privacy's switch for every agent reaches one
+			// Settings › Privacy & Security's switch for every agent reaches one
 			// found since as it is seen
 			all := agent.TelemetryAllOff()
 			var allErr error
