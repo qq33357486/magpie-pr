@@ -165,6 +165,12 @@ type Model struct {
 	// (#1234); in a provider plugin's, the tiers it says its vendor serves
 	// the model at (#2514).
 	Tiers []string `json:",omitempty"`
+	// Cyber, in one ChatGPT account's own model list, are the Cyber access
+	// programs its list offers the account on the model, of those Codex
+	// knows: "standard", "daybreak_blue", "daybreak_red" (OpenAI's
+	// Daybreak; codex-rs ModelAccessPrograms.cyber). A request asks one by
+	// access_programs (provider.CodexDaybreak).
+	Cyber []string `json:",omitempty"`
 	// OwnTier is set on a model of a provider the user added by its
 	// address, which the gateway sends the tier Codex asks for as it is
 	// (gateway Request.Tier): Codex offers it the tiers of its own entry
@@ -2296,17 +2302,19 @@ func contextIn(b string, spellings, user bool) int {
 			return w
 		}
 	}
-	if n, ok := normalFor(b); spellings && ok {
+	// the other spellings only when asked: each is a SameModel copy of
+	// b, and every model of every list is looked up on each poll
+	if !spellings {
+		return 0
+	}
+	if n, ok := normalFor(b); ok {
 		w, _ := found(n, windows)
 		return w
 	}
-	if t, ok := untagged(b); spellings && ok {
+	if t, ok := untagged(b); ok {
 		return contextIn(t, true, user)
 	}
-	if spellings {
-		return geminiKinWindow(b)
-	}
-	return 0
+	return geminiKinWindow(b)
 }
 
 // geminiKinWindow is the window a Gemini model models.dev doesn't list
@@ -2409,10 +2417,14 @@ func lookupBy[T any](b string, get func(string) (T, bool), spellings, user bool)
 			return v, true
 		}
 	}
-	if n, ok := normalFor(b); spellings && ok {
+	if !spellings {
+		var zero T
+		return zero, false
+	}
+	if n, ok := normalFor(b); ok {
 		return foundBy(n, get)
 	}
-	if t, ok := untagged(b); spellings && ok {
+	if t, ok := untagged(b); ok {
 		return lookupBy(t, get, true, user)
 	}
 	var zero T
@@ -2542,7 +2554,22 @@ var relayPrefixes = []string{"claude-"}
 // a model another of them lists is (openai-, databricks-, doubao-, zai-):
 // the model after it is the same model, its window, levels and images
 // included.
-var channelPrefix = lazyre.New(`^[a-z]{2,24}-`)
+//
+// It is ^[a-z]{2,24}- read by hand: every model of every list is looked
+// up on each Providers poll, and the regexp was most of what a lookup of
+// an id models.dev doesn't list cost.
+func channelPrefix(s string) string {
+	for i := 0; i < len(s) && i <= 24; i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z':
+		case c == '-' && i >= 2:
+			return s[:i+1]
+		default:
+			return ""
+		}
+	}
+	return ""
+}
 
 // renamed is the model a relay renamed to b, when models.dev lists none
 // by b (found), and the window the rename names, if any: a window mark
@@ -2578,7 +2605,10 @@ func renamedBy(b string, channels bool) (string, int, bool) {
 			return rest, w, true
 		}
 	}
-	if pre := channelPrefix.FindString(r); channels && pre != "" {
+	if !channels {
+		return "", 0, false
+	}
+	if pre := channelPrefix(r); pre != "" {
 		if rest := r[len(pre):]; strings.ContainsAny(rest, "0123456789") && knownModel(rest) {
 			return rest, w, true
 		}
@@ -2946,15 +2976,25 @@ func bareID(id string) string {
 }
 
 // bedrockGeos are the geographies a Bedrock inference profile's id starts
-// with.
+// with. unprofiled spells them again as a switch;
+// TestUnprofiledAsEachGeography holds the two the same.
 var bedrockGeos = []string{"global.", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "ca.", "in."}
 
 // unprofiled is a Bedrock inference profile's id without its geography
 // (apac.anthropic.claude-opus-5-5 is anthropic.claude-opus-5-5): models.dev
 // lists each model in only some of them, the model id in all.
+//
+// Each geography ends at its one ".", so only what is before b's first
+// "." can be one: asked of every id's window, price and name, trying the
+// nine prefixes in turn was 1.4% of a Providers poll.
 func unprofiled(b string) (string, bool) {
-	for _, g := range bedrockGeos {
-		if r, ok := strings.CutPrefix(b, g); ok && strings.Contains(r, ".") {
+	i := strings.IndexByte(b, '.')
+	if i < 0 {
+		return "", false
+	}
+	switch b[:i+1] {
+	case "global.", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "ca.", "in.":
+		if r := b[i+1:]; strings.Contains(r, ".") {
 			return r, true
 		}
 	}
@@ -3006,7 +3046,7 @@ func textModel(m mdModel) bool {
 			return false
 		}
 	}
-	id := m.ID
+	id := bareID(m.ID)
 	for _, bad := range []string{"embed", "-tts", "image", "audio", "-live", "robotics", "computer-use", "deep-research", "transcribe", "realtime", "moderation", "whisper", "dall-e", "sora"} {
 		if strings.Contains(id, bad) {
 			return false
@@ -3037,7 +3077,7 @@ func draws(m mdModel) bool {
 // its spelling there (#2071). SenseNova's U1 models (sensenova-u1.5-lite,
 // -fast) draw only, on its images API (lileo0668 on Discord).
 func DrawsID(id string) bool {
-	id = strings.ToLower(id)
+	id = bareID(id)
 	if FilmsID(id) || namesVideo(id) {
 		return false
 	}
@@ -3055,11 +3095,11 @@ func DrawsID(id string) bool {
 // generators (Hy-Image-3.5-preview) draw on its images API too (#4913).
 // Z-Image draws on DashScope's native image API, not chat (#7834).
 func ImagesAPI(id string) bool {
-	id = strings.ToLower(id)
+	id = bareID(id)
 	if FilmsID(id) || namesVideo(id) {
 		return false
 	}
-	if m := bareID(id); m == "z-image" || strings.HasPrefix(m, "z-image-") {
+	if id == "z-image" || strings.HasPrefix(id, "z-image-") {
 		return true
 	}
 	for _, w := range []string{"gpt-image", "chatgpt-image", "dall-e", "imagen", "imagine", "muse-image", "qwen-image", "wanx", "wan2", "seedream", "cogview", "flux", "stable-diffusion", "sdxl", "kolors", "hidream", "sensenova-u1", "hy-image", "h3-image"} {
@@ -3080,7 +3120,7 @@ func ImagesAPI(id string) bool {
 // Seedance at its tasks (gateway arkVideoModel), a MiniMax key's H3
 // (video_minimax.go), and a model the user says makes videos (#1399).
 func FilmsID(id string) bool {
-	return strings.Contains(strings.ToLower(id), "sora")
+	return strings.Contains(bareID(id), "sora")
 }
 
 // namesVideo is whether a model's id has the word video, t2v or i2v in
@@ -3093,6 +3133,9 @@ func FilmsID(id string) bool {
 // the user marks them Video, unless the list says their kind
 // (xaiFilms for xAI's own). A word, not a substring: cogvideox stays.
 func namesVideo(id string) bool {
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
 	n := len(id)
 	for i := range n {
 		if id[i] >= 0x80 {
@@ -3366,7 +3409,7 @@ func Providers() []string {
 func CodexHome() string { return appdir.CodexHome() }
 
 // CodexModelsCache is the model list Codex CLI keeps, under CodexHome.
-func CodexModelsCache() string { return filepath.Join(CodexHome(), "models_cache.json") }
+func CodexModelsCache() string { return appdir.Join(CodexHome(), "models_cache.json") }
 
 // Codex returns the models Codex itself lists, straight from the cache the
 // Codex CLI writes; there is no compiled-in list to fall back to.

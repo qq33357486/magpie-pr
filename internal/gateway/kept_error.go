@@ -48,12 +48,20 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 	told := upstreamTold(p.Name, res.StatusCode, res.Header, body, msg, p.IsPlugin())
 	if h := holdOf(w); h != nil {
 		h.retellAs(msg, told)
+		h.noRetry = strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false")
+		if h.noRetry && remoteSessionCap(p, res.StatusCode, body) {
+			// The SDK should not retry a new conversation either.
+			h.header.Set("X-Should-Retry", "false")
+		}
 		if bodyArrivalTimeout(res.StatusCode, body) {
 			h.arrivalError = append([]byte(nil), body...)
 		}
 		// the agent's shape drops WorkBuddy's code, which says whether
 		// another member may answer (wbModelState, #8096)
 		h.modelState = h.modelState || wbModelState(p, res.StatusCode, body)
+		// protocol translation drops Command Code's error.code
+		// ("session_id_required", #10934) when rewriting the error envelope
+		h.sessionRequired = h.sessionRequired || sessionIDRequired(res.StatusCode, body)
 	} else {
 		msg = told
 	}

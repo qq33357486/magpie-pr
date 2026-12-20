@@ -117,6 +117,22 @@ type Option struct {
 	sub bool
 }
 
+// Equal reports whether o and p are the same option, every field alike:
+// what reflect.DeepEqual said, without walking each field by reflection
+// (the state's option table compares options ~2,000 times a poll, and
+// DeepEqual took 4-6% of its CPU). A field added to Option is added here
+// too; TestOptionEqualSeesEveryField fails until it is.
+func (o *Option) Equal(p *Option) bool {
+	return o.Value == p.Value && o.Label == p.Label && o.Note == p.Note && o.Icon == p.Icon &&
+		slices.Equal(o.Icons, p.Icons) && (o.Icons == nil) == (p.Icons == nil) &&
+		o.Group == p.Group && o.GroupIcon == p.GroupIcon && o.Ref == p.Ref && o.Free == p.Free &&
+		o.Zero == p.Zero && o.Rate == p.Rate && o.RateWas == p.RateWas && o.Tag == p.Tag &&
+		o.Context == p.Context && o.Whole == p.Whole && o.Takes == p.Takes && o.Direct == p.Direct &&
+		o.Via == p.Via && o.Same == p.Same && o.Served == p.Served && o.Alias == p.Alias &&
+		o.FastFor == p.FastFor && o.Fast == p.Fast && o.OwnFast == p.OwnFast && o.UltraOK == p.UltraOK &&
+		o.Ultra == p.Ultra && o.Opens == p.Opens && o.own == p.own && o.sub == p.sub
+}
+
 // Field is one tunable setting of an agent. Set with an empty value puts
 // the field back to the agent's own default: anything magpie wired in (the
 // gateway as a provider, its model catalog) comes out and the key is removed.
@@ -1207,6 +1223,28 @@ func (a *Agent) Spell(key, v string) (string, error) {
 		return "", err
 	}
 	return v, nil
+}
+
+// Offers says whether v is a value field key's list offers: one of its
+// options by value, or one of magpie's models by id as Spell takes them
+// (magpie/…, a renamed provider's, a found group's id before), the agent's
+// suffix after it aside. A field with no list offers anything. The CLI's
+// bare `magpie <agent> <word>` sets only what this offers, so a word meant
+// as a command (`magpie codex provider`, #10923) changes nothing.
+func (a *Agent) Offers(key, v string) bool {
+	f := a.Field(key)
+	if f == nil || f.Options == nil || v == "" {
+		return true
+	}
+	model, _, one := a.split(v)
+	if !one {
+		return true
+	}
+	ref, _ := strings.CutPrefix(model, magpieID+"/")
+	ids := []string{ref, provider.RenamedRef(ref), provider.PublicRef(ref)}
+	return slices.ContainsFunc(f.Options(a.Values()), func(o Option) bool {
+		return o.Value == model || o.Ref != "" && slices.Contains(ids, o.Ref)
+	})
 }
 
 // notOffered refuses a value that names one of magpie's models, or one of

@@ -10,8 +10,9 @@ import "testing"
 // 570cf7fa7c (12-08) each did it for a small saving, and none of their
 // bodies said so. Media calls priced by what they made (tmr11235 on X,
 // 12-13) moved it on purpose: the sums that skipped a call of no tokens
-// are in these files.
-const rowSourceKey = "source 1a5d8a8c1ef86628a963771376597528b1043b7924c22fb08dcc82be44ec18a2"
+// are in these files. A page counting its sums' speeds in place (12-20)
+// moved it too: the sums are built in request_page.go.
+const rowSourceKey = "source aacffc5af556c432f9ac12eb9a7b051acb5256c7754cfdef3228a4983b972d69"
 
 // When this is red, the change touched a file in rowSource's go:embed.
 // Move the change out of it if it can live elsewhere (log_index.go and

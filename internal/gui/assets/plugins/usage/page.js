@@ -771,6 +771,9 @@ function balanceRepeated(q, ws = q.windows) {
   return (ws || []).some((w) => {
     // requests left are never money (OpenRouter's free models, #4599)
     if (cur && w.unit === "requests") return false;
+    // other money in the same currency: Vercel's Token Pass beside its
+    // AI Gateway credits (QuotaWindow.Apart)
+    if (w.apart) return false;
     const left = w.balance ?? (w.limit > 0 && !w.text && !w.unlimited ? w.limit - (w.amount || 0) : NaN);
     return Math.abs(left - n) <= near && (!cur || !money.includes(w.unit) || w.unit === cur);
   });
@@ -858,6 +861,7 @@ function markBalances() {
     b.dataset.amount = amount;
     sub.append(b);
   }
+  globalThis.markKeyQuotas?.();
 }
 
 // the keys' sum's tooltip: an account several keys share counted once
@@ -3095,6 +3099,23 @@ function ledHost(r) {
   return a && i >= 0 && h.slice(i + 4).toLowerCase() === a.toLowerCase() ? h.slice(0, i + 4) + ledShown(r).text : h;
 }
 
+// the reasoning a request went at, after the one its client asked for
+// when magpie sent another (#10920, Arobotmaster): a model's nearest
+// level, Codex's Ultra as max, Persistent as disabled, a rule's or a
+// group's own. Its words are the service tier's (ledTierText)
+function ledAskedOther(r) {
+  const asked = r.asked_effort || "";
+  return asked && r.effort && asked.toLowerCase() !== r.effort.toLowerCase() ? asked : "";
+}
+function ledEffort(r) {
+  const asked = ledAskedOther(r);
+  return asked ? asked + " → " + r.effort : r.effort || "";
+}
+function ledEffortText(r) {
+  const asked = ledAskedOther(r);
+  return asked ? [t("asked {tier}", { tier: asked }), t("sent {tier}", { tier: r.effort })].join(" · ") : r.effort || "";
+}
+
 // what is known of one request: when, who sent it and from where, what
 // it asked for and what answered, what it cost and took, the id its
 // vendor gave it, the path it went to, and, if it failed, what the vendor
@@ -3165,7 +3186,7 @@ function ledDetail(r) {
       after.after(el("dt", "", t("Quota model")), el("dd", "led-counted", counted));
     });
   }
-  add("Effort", r.effort);
+  add("Effort", ledEffortText(r));
   add("Service tier", ledTierText(r));
   if (ledFailed_(r)) {
     add("Status", r.status ? String(r.status) : "—", "bad");
@@ -4059,7 +4080,7 @@ function drawLedTrend() {
   rank.chart = chart;
   if (!rank.rail) ledRail($("#ledRail"), rank);
   const picked = ledSplit === "provider" ? ledProvider : ledSplit === "agent" ? ledAgent : ledSplit === "callerKey" ? ledCallerKey
-    : ledSplit === "modelAt" ? (ledProvider && ledModel ? ledProvider + "/" + ledModel : "") : ledModel;
+    : ledSplit === "modelAt" ? (ledProvider && ledModel && !(ledProvider + ledModel).includes("\n") ? ledProvider + "/" + ledModel : "") : ledModel;
   drawLedRank(rank, l, ledSplit, ledMetric, picked, (x) => {
     // a click lists only that one's requests; on the one listed, all again
     if (ledSplit === "modelAt") {
@@ -4627,6 +4648,11 @@ function ledFit(fresh) {
   hint.hidden = !tight;
 }
 
+// ledPicks is a filter's picks: Agent, Provider and Model keep several, a
+// line break apart, as the server reads them (usage.PickSep)
+function ledPicks(v) {
+  return v ? v.split("\n") : [];
+}
 // ledProviderMore is the menu beside the Provider filter while a deleted
 // provider is picked in it (CyberCaius on Discord): its requests merged
 // into a provider there is now, or shown by a name of the reader's. With
@@ -4716,8 +4742,12 @@ function renderLedger() {
   readsLater();
   const callers = l.callerKeys || [];
   const providers = l.providers || [];
-  const missingAgent = ledAgent && !l.agents.some((a) => a.id === ledAgent);
-  const missingProvider = ledProvider && !providers.some((p) => p.id === ledProvider);
+  // Agent, Provider and Model pick several, a line break apart (yapechan
+  // on Discord); a pick the period doesn't have goes, the others stay
+  const keptAgents = ledPicks(ledAgent).filter((v) => l.agents.some((a) => a.id === v));
+  const keptProviders = ledPicks(ledProvider).filter((v) => providers.some((p) => p.id === v));
+  const missingAgent = keptAgents.length < ledPicks(ledAgent).length;
+  const missingProvider = keptProviders.length < ledPicks(ledProvider).length;
   const accounts = l.accounts || [];
   const missingAccount = ledAccount && !accounts.some((a) => a.id === ledAccount);
   // "none": the calls no gateway key made, a choice beside the keys when
@@ -4729,8 +4759,8 @@ function renderLedger() {
   if (missingAgent || missingProvider || missingAccount || missingCaller || missingComputer) {
     if (missingComputer) ledComputer = "";
     if (missingAccount) ledAccount = "";
-    if (missingAgent) ledAgent = "";
-    if (missingProvider) ledProvider = "";
+    if (missingAgent) ledAgent = keptAgents.join("\n");
+    if (missingProvider) ledProvider = keptProviders.join("\n");
     if (missingCaller) ledCallerKey = "";
     ledOffset = 0;
     // Reload the rows too: this response still belongs to the missing filters.
@@ -4749,12 +4779,12 @@ function renderLedger() {
   sessPick($("#ledPurpose"), "All purposes", ledPurpose, purposeOptions(l.purposes || [], ledPurpose), "Purpose", (v) => { ledPurpose = v; ledOwn("purpose"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   $("#ledPurpose").title = t("Purpose");
   sessPick($("#ledComputer"), "All computers", ledComputer, computers, "Computer", (v) => { ledComputer = v; ledOwn("computer"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
-  sessPick($("#ledAgent"), "All agents", ledAgent, l.agents.map((a) => ({ v: a.id, name: a.name, note: "", icon: a.icon || "generic" })), "Agent", (v) => { ledAgent = v; ledOwn("agent"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
-  provCombo("provPick", $("#ledProvider"), { items: providers.map((p) => ({ id: p.id, name: t(p.name), icon: p.icon, note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), value: ledProvider, all: "All providers", head: "Provider", pick: (v) => { ledProvider = v; ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); } });
+  sessPick($("#ledAgent"), "All agents", ledPicks(ledAgent), l.agents.map((a) => ({ v: a.id, name: a.name, note: "", icon: a.icon || "generic" })), "Agent", (v) => { ledAgent = v.join("\n"); ledOwn("agent"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  provCombo("provPick", $("#ledProvider"), { items: providers.map((p) => ({ id: p.id, name: t(p.name), icon: p.icon, note: p.deleted ? t("Deleted {date}", { date: new Date(p.deleted).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) }) : "" })), value: ledPicks(ledProvider), all: "All providers", head: "Provider", pick: (v) => { ledProvider = v.join("\n"); ledOwn("provider"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); } });
   ledProviderMore(providers.find((p) => p.id === ledProvider));
   // a model beside the provider (OHHHHHH05 on X): the models the other filters keep, by tokens;
   // the page's totals, cells and chart are then that model's, gateway and session-log calls alike
-  sessPick($("#ledModel"), "All models", ledModel, (l.by?.model || []).filter((s) => s.id).map((s) => ({ v: s.id, name: s.name || s.id, note: t("{n} tokens", { n: fmtN(allTokens(s)) }) })), "Model", (v) => { ledModel = v; ledQuery = ""; $("#ledQ").value = ""; ledOwn("model"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  sessPick($("#ledModel"), "All models", ledPicks(ledModel), (l.by?.model || []).filter((s) => s.id).map((s) => ({ v: s.id, name: s.name || s.id, note: t("{n} tokens", { n: fmtN(allTokens(s)) }) })), "Model", (v) => { ledModel = v.join("\n"); ledQuery = ""; $("#ledQ").value = ""; ledOwn("model"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   sessPick($("#ledAccount"), "All accounts", ledAccount, accounts.map((a) => ({ v: a.id, name: a.name || a.id, note: [a.name && a.id, ...(a.providers || []).map((p) => t(p))].filter(Boolean).join(" · ") })), "Account", (v) => { ledAccount = v; ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   sessPick($("#ledKey"), "All gateway keys", ledCallerKey, callers.map((k) => ({
     v: k.id, name: k.name, note: "",
@@ -5025,7 +5055,7 @@ function renderLedger() {
     // where a narrow window leaves the Sent column out, the bolt goes
     // after the model served instead (app.css)
     td(ledFastAfter(ledServed(r), fast, " led-fast-alt"), "model");
-    td(r.effort || "—", r.effort ? "" : "faint");
+    td(ledEffort(r) || "—", r.effort ? "" : "faint", ledAskedOther(r) ? ledEffortText(r) : "");
     // Claude Code's in is what its prompt cache didn't hold, often 2 or 4
     // tokens of a long prompt; where a narrow window leaves the cache
     // columns out, the cell says the whole prompt instead, so a turn of a
@@ -7260,6 +7290,7 @@ const QUOTA_RANGES = [["off", "Off", "No curves on the cards"], ["2d", "2 days",
 // renderQuotaTrend: the allowances' head's pick of the curves' range, there
 // once some account has readings to draw
 function renderQuotaTrend() {
+  globalThis.markKeyQuotas?.();
   const b = $("#quotaTrend");
   if (!b || b.nextElementSibling?.classList.contains("qt-days")) return;
   b.hidden = !quotas?.some((q) => !q.error && (quotaLines(q).length || q.balanceTrend?.points?.length > 1));

@@ -133,6 +133,19 @@ window still puts the accounts under the requests across the page's width.
 In English and Chinese on Chromium and WebKit; `MAGPIE_ASSETS` selects
 older assets to see the regression fail, `BROWSER` and `LANGS` narrow a run.
 
+`routing-hint-in-window.test.cjs` checks the card that says what a routing
+does (LShayc1owN on X: in Chinese it was drawn over the routings it was
+about, and ran out of the window). Pointing at each routing in a provider
+editor's Routing and on Routing's row for an account pool: the card says
+that routing's words whole, stays inside the window and covers none of the
+picker's options; with no room for it over or under the whole picker (many
+lines, long words), at least not the one pointed at. At 1100x800, 760x420 and
+420x640, and at 150% text size (a picker of three lines) at 640x1000,
+640x700 and 480x700, in every language on Chromium and WebKit, dark theme.
+`MAGPIE_ASSETS` selects older assets to see it fail; `BROWSER`, `LANGS` and
+`SIZES` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each
+failure.
+
 `usage-range-pins.test.cjs` checks that the Usage page's Custom spans can be
 tabs (iXerol on X: why are This month and Last month only presets under
 Custom?). The pin at the end of the Custom menu's spans, or a right-click
@@ -415,6 +428,23 @@ own menu (no native select) that stays inside a short window, picks sent
 only when it closes, and "All models" taking the restriction off. No click
 scrolls the page, nothing has a left border, and the row fits a 560px
 window, in Chinese and English.
+
+`gateway-key-media-group.test.cjs` checks that a routing group of image
+models only can be picked for a key (ati121 on GitHub, #10926): searched
+for in the key's models menu, the group's row is whole and uncovered,
+before every model, and picking it sends `group/illustration` alone. That
+the server lists such a group is `TestCallerKeyModelsOfferMediaOnlyGroups`'s.
+Every language at 980px and 420px on Chromium and WebKit; `BROWSER`,
+`LANGS` and `WIDTHS` narrow a run.
+
+`gateway-key-unticked-fold.test.cjs` checks that a key's models menu folds
+away the models unticked in their provider's editor (ati121 on GitHub,
+#10932): each provider with such models ends in one Show all row with
+their count, which shows them in place; a search finds them while folded,
+a model the key already has stays in sight, and a limit's Models menu
+folds them the same way. That the server marks them is
+`TestCallerKeyModelsMarkUnticked`'s. Every language at 980px and 420px on
+Chromium and WebKit; `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
 
 `api-key-usage.test.cjs` exercises the existing provider key list: adding,
 enabling and disabling, choosing the first key, renaming and removing.
@@ -1410,6 +1440,15 @@ on a Mac with a card in the menu bar the Menu bar magpie icon row, under the
 logos row, shows On by default; Off posts `trayNoBird: true`, a save of
 another setting keeps it, On posts it back; no click moves the page, and there
 is no row with no card picked nor off a Mac; in English and Chinese.
+
+`tray-activity.test.cjs` turns the menu bar bird's requests in progress
+off and on in Settings (normalcoder_ on X): on a Mac the Tray icon shows requests
+in progress row, under Click the tray icon to, shows On by
+default with a plain label and no description line; Off posts
+`trayNoActivity: true`, a save of another setting keeps it, On posts it
+back; a file with it off reads Off, and the row is hidden off a Mac. In
+every language at 980px and 420px on Chromium and WebKit; `BROWSER` narrows
+a run.
 
 `tray-cell-click.test.cjs` checks menu-bar quota navigation in the panel
 and main window: selecting Allowances/Overview, scrolling to and highlighting
@@ -2677,6 +2716,16 @@ proxy's line says the sign-in won't go direct in its place, and Sign in on
 this computer then starts once through the picked proxy. Every language,
 Chromium and WebKit, 900 and 380 wide; `MAGPIE_ASSETS` selects older assets
 to see it fail.
+
+`provider-proxy-custom-test.test.cjs` checks a provider's Custom proxy is
+tested from its editor as typed, with no proxy saved (7up6666 on X): the
+Test shows beside the address in Custom only, on its line at 420 wide too,
+posts nothing before a click, then sends `{custom, url, user, pass}` (the
+login apart, the password in no address) and says the latency and region,
+or why it failed in red, in the hint; typing over the address or login or
+another mode puts the hint back, a server's refusal is translated, and an
+empty address is focused with nothing sent. Every language, Chromium and
+WebKit, 900 and 420 wide.
 
 `claude-usage-asked.test.cjs` checks a Claude account's usage is only asked
 for when the reader opens Usage or presses Refresh (the header's, the only
@@ -4029,4 +4078,19 @@ every language, dark and light, on Chromium and WebKit; `BROWSER`, `THEME` and
 
 ```sh
 node --test internal/gui/tests/seg-track-dark-accent.test.cjs
+```
+
+`routing-groups-first-pin.test.cjs` checks the Routing groups page's pin
+for a group pinned on Routing (chen on Discord, B18): a hollow pin in ink
+right after the group's name, saying whether an account or a provider group
+is pinned, and none for a group with nothing pinned or one magpie found. Its
+click unpins (`first: ""`) without opening the editor, the foot says "Pinned
+route unlocked" for five seconds with an underlined Undo that pins it back,
+and the Routing stage's circles follow both ways. The pin is black in the
+light theme and light in the dark one over a wallpaper. Runs in English and
+Chinese on Chromium and WebKit; `BROWSER` narrows a run and `ARTIFACT_DIR`
+keeps screenshots:
+
+```sh
+node --test internal/gui/tests/routing-groups-first-pin.test.cjs
 ```

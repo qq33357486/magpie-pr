@@ -104,10 +104,15 @@ clone a working tree or synchronize arbitrary files.
   from that computer's first call kept here on, so each synced computer
   counts the call once (`clearSet.passedOn` in
   [`cleared.go`](../../internal/usage/cleared.go), rgb_cn on X,
-  `TestUsagePassedOnCountedOnce`). `Via` is the passing magpie's host name
-  up to its first dot, matched against the kept computer's name whole or
-  up to its first dot. The Overview, this computer's alone, still counts
-  the row, and so do a key's limit and the allowances.
+  `TestUsagePassedOnCountedOnce`). The passing magpie sends its stable computer id (`X-Magpie-Via-ID`,
+  stored in `usage.Extra.ViaID` without touching `rowSource`), which
+  matches the kept computer's id directly even when its display name was
+  set by hand or `Via` fell back to the caller's IP address (#10790).
+  `SharedDay.Host` also carries the sender's OS host name when it differs
+  from `Name`, so historical `Via` rows without `ViaID` still match
+  against `Name` or `Host` (whole or up to the first dot). The Overview,
+  this computer's alone, still counts the row, and so do a key's limit
+  and the allowances.
 - [`agents.go`](../../internal/davsync/agents.go) puts this computer's
   agents, with where each keeps its instructions, MCP servers, skills and
   subagents (`library.Mine`), at `usage/<id>.magpie-agents`, gzipped and
@@ -237,7 +242,18 @@ with a key still syncs: its URLs and API, the header it is sent in, the
 account behind it (AWS, Vertex, Zhipu's team), a client certificate and the
 server's pin, and a secret header (`SecretHeader`) among the headers.
 Which providers there are, their names and icons, their order and the
-routing groups sync too. `TestProviderFieldsSortedForSync` fails on a new
+routing groups sync too, and so do the choices about the groups magpie finds
+on its own (huipeng on Discord: a provider synced unlisted lost its models'
+auto/* groups on the other computer, where "of one" was still off): found
+groups off, a model one provider serves a group too, and the providers kept
+out of them, as `Bundle.AutoGroups` ([`provider.AutoGroupChoices`](../../internal/provider/auto_group_choices.go)).
+A bundle from a magpie before them has none and leaves the choices here
+alone; at magpie's defaults they aren't hashed, so updating is no change to
+push; a provider kept here stays kept out when the other computer's choices
+come in (`MirrorAutoGroupChoices`); changed on one side they are that side's,
+on both the part's time decides (`joinAutoGroups`). See
+`TestBackupCarriesAutoGroupChoices`, `TestSyncAutoGroupChoices` and
+`TestAutoGroupDefaultsHashAsBefore`. `TestProviderFieldsSortedForSync` fails on a new
 field of `Provider` until it is put on one side. On, `withSettings` adds the
 `settingsOwn` sentinel to the own set: `withoutOwn` blanks every provider's
 settings in the hashes (`provider.WithoutSettings`), so a setting here is no

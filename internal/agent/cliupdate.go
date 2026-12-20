@@ -506,11 +506,11 @@ func fromNodeModules(pkg string, scripts bool, bin, real string) *updater {
 		// prefix was left there (新v学员 on Discord)
 		u.admin = true
 	}
-	if isFile(npm) {
+	if isFile(npm) && !staleNPMShim(npm) {
 		u.path = filepath.Dir(npm) // its own node, not another on PATH
 	} else {
 		var err error
-		if npm, err = proc.Look("npm"); err != nil {
+		if npm, err = lookWorkingNPM(); err != nil {
 			return nil
 		}
 	}
@@ -555,21 +555,68 @@ func bunxNames(bin, pkg string) bool {
 	return strings.Contains(named, "node_modules/"+pkg+"/")
 }
 
+// lookWorkingNPM finds npm on PATH, skipping a leftover Windows cmd-shim
+// whose relative node_modules/npm/bin/npm-cli.js is gone by falling back
+// to the npm.cmd beside node on PATH (#10562).
+func lookWorkingNPM() (string, error) {
+	npm, err := proc.Look("npm")
+	if err != nil {
+		return "", err
+	}
+	if !staleNPMShim(npm) {
+		return npm, nil
+	}
+	// The same leftover can come first on PATH, ahead of Node's npm.
+	node, err := proc.Look("node")
+	if err != nil {
+		return "", err
+	}
+	npm = filepath.Join(filepath.Dir(node), "npm.cmd")
+	if !isFile(npm) || staleNPMShim(npm) {
+		return "", os.ErrNotExist
+	}
+	return npm, nil
+}
+
+// npm installed globally on Windows can leave npm.cmd behind when its
+// package is removed. Only its own cmd-shim or bundled npm.cmd needs this
+// relative target.
+func staleNPMShim(bin string) bool {
+	return staleNPMShimAt(bin, runtime.GOOS)
+}
+
+func staleNPMShimAt(bin, goos string) bool {
+	if goos != "windows" || !strings.EqualFold(filepath.Ext(bin), ".cmd") {
+		return false
+	}
+	const target = "node_modules/npm/bin/npm-cli.js"
+	_, err := os.Stat(filepath.Join(filepath.Dir(bin), target))
+	if !os.IsNotExist(err) {
+		return false
+	}
+	text := strings.ToLower(shimText(bin))
+	return strings.Contains(text, `"%dp0%/`+target+`"`) ||
+		strings.Contains(text, `%~dp0/`+target) ||
+		strings.Contains(text, `%~dp0`+target)
+}
+
 // shimNames says whether bin is a small script naming pkg's folder.
 func shimNames(bin, pkg string) bool { return shimSays(bin, "node_modules/"+pkg+"/") }
 
 // shimSays says whether bin is a small script with what in it, its
 // backslashes read as slashes.
-func shimSays(bin, what string) bool {
+func shimSays(bin, what string) bool { return strings.Contains(shimText(bin), what) }
+
+func shimText(bin string) string {
 	st, err := os.Stat(bin)
 	if err != nil || st.Size() > 64<<10 {
-		return false
+		return ""
 	}
 	b, err := os.ReadFile(bin)
 	if err != nil {
-		return false
+		return ""
 	}
-	return strings.Contains(strings.ReplaceAll(string(b), `\`, "/"), what)
+	return strings.ReplaceAll(string(b), `\`, "/")
 }
 
 func exe(name string) string {
