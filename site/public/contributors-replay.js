@@ -65,16 +65,30 @@
   const day = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-  // the bird's outline, for the places; without it, a round lattice
-  const outline = new Promise((ok) => {
+  // the bird's outline, for the places; without it, a round lattice.
+  // Rasterize the SVG <path> directly via Path2D so mobile browsers that
+  // default an SVG <img> to 300x150 (2:1) never squish the 44x44 silhouette to
+  // 0.5x width when drawImage(img, 0, 0, S, S) runs (chen on Discord).
+  const loadImg = (src) => new Promise((ok) => {
     const img = new Image();
     img.onload = () => ok(img);
     img.onerror = () => ok(null);
-    img.src = "/img/magpie-small.svg";
+    img.src = src;
   });
+  const outline = fetch("/img/magpie-small.svg")
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((txt) => {
+      const dm = txt.match(/\bd="([^"]+)"/);
+      if (!dm || typeof Path2D !== "function") return loadImg("/img/magpie-small.svg");
+      const vm = txt.match(/viewBox="([\d.\s-]+)"/);
+      const vb = vm ? vm[1].trim().split(/\s+/).map(Number) : [0, 0, 44, 44];
+      const [vx, vy, vw, vh] = vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb : [0, 0, 44, 44];
+      return { path: new Path2D(dm[1]), vx, vy, vw, vh, rule: /fill-rule="evenodd"/i.test(txt) ? "evenodd" : "nonzero" };
+    })
+    .catch(() => loadImg("/img/magpie-small.svg"));
   fetch("/contributors/replay.json")
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => outline.then((img) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, img); }))
+    .then((d) => outline.then((shape) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, shape); }))
     .catch(() => {});
 
   // strong ease-out (the site's curve for things appearing)
@@ -102,7 +116,22 @@
     const mc = document.createElement("canvas");
     mc.width = mc.height = S;
     const mg = mc.getContext("2d", { willReadFrequently: true });
-    mg.drawImage(img, 0, 0, S, S);
+    if (img && img.path) {
+      const sc = S / Math.max(img.vw, img.vh);
+      const ox = (S - img.vw * sc) / 2 - img.vx * sc;
+      const oy = (S - img.vh * sc) / 2 - img.vy * sc;
+      mg.setTransform(sc, 0, 0, sc, ox, oy);
+      mg.fillStyle = "#000";
+      mg.fill(img.path, img.rule);
+      mg.setTransform(1, 0, 0, 1, 0, 0);
+    } else if (img) {
+      const nw = img.naturalWidth || S, nh = img.naturalHeight || S;
+      const sc = S / Math.min(nw, nh);
+      const dw = nw * sc, dh = nh * sc;
+      mg.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    } else {
+      return null;
+    }
     const a = mg.getImageData(0, 0, S, S).data;
     const D = new Float32Array(S * S);
     let minX = S, maxX = 0, minY = S, maxY = 0, areaPx = 0;
@@ -537,8 +566,12 @@
       if (big) [hw, hh, mx, my] = extent();
       else { const e = placed ? cells[Math.min(placed, cells.length) - 1].e : HOLE + 1; hw = e * ax; hh = e * ay; }
       // a bird wider than the view goes as far as its edge meeting the view's,
-      // a narrower one as far as the view's edge meeting its own
-      const fx = Math.abs(hw + .7 - (w / 2 - 12) / c), fy = Math.abs(hh + .7 - (h / 2 - 22) / c);
+      // a narrower one as far as the view's edge meeting its own — plus enough
+      // slack on the fit axis so middle/left dragging pans freely in both axes
+      // even before zooming in (chen B20-1), while keeping the bird on stage.
+      const slackX = ((w / 2 - 12) / c) * 0.45, slackY = ((h / 2 - 22) / c) * 0.45;
+      const fx = Math.max(Math.abs(hw + .7 - (w / 2 - 12) / c), slackX);
+      const fy = Math.max(Math.abs(hh + .7 - (h / 2 - 22) / c), slackY);
       return [c, Math.max(mx - fx, Math.min(mx + fx, x)), Math.max(my - fy, Math.min(my + fy, y))];
     };
     const hold = () => { [cam, panX, panY] = held(cam, panX, panY); };
@@ -1166,13 +1199,20 @@
       const dx = e.deltaX * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? w : 1);
       const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? h : 1);
       const p = spot(e);
-      // Pinch (ctrl/cmd + wheel) always zooms; a discrete mouse wheel
-      // (line/page mode, or vertical-only 120-unit wheelDelta / 100px step)
-      // zooms about the cursor; a trackpad's two-finger slide pans freely in
-      // 2D instead of zooming awkwardly (chen on Discord, 2026-12-21-B4).
+      // Pinch (ctrl/cmd + wheel) always zooms; a mouse wheel (line/page mode,
+      // 120-unit wheelDelta, or >=40px vertical step across Windows DPI scaling)
+      // zooms about the cursor; on a non-scrolling pane at default fit zoom,
+      // any vertical wheel also zooms (chen B20-1). A trackpad two-finger slide
+      // pans freely in 2D once zoomed in (or fullscreen).
       const wd = Math.abs(e.wheelDeltaY || 0);
       const ady = Math.abs(dy);
-      const discrete = e.deltaMode !== 0 || (dx === 0 && ((wd > 0 && wd % 120 === 0) || (ady >= 100 && (ady % 100 === 0 || ady % 120 === 0))));
+      const zoomedIn = cam > target() * 1.02;
+      const pageCanScroll = document.documentElement.scrollHeight > (window.innerHeight || 0) + 4;
+      const discrete = e.deltaMode !== 0 || (dx === 0 && (
+        (wd > 0 && wd % 120 === 0) ||
+        ady >= 40 ||
+        (!pageCanScroll && !zoomedIn && ady > 0)
+      ));
       const doZoom = e.ctrlKey || e.metaKey || (discrete && now >= panLock) || (dx === 0 && now < zoomLock);
       if (doZoom) {
         e.preventDefault();
@@ -1181,10 +1221,10 @@
         hover(e); // the face under the cursor now
         return;
       }
-      // Trackpad two-finger slide: when on the page at default fit zoom
-      // (nothing to pan yet), let vertical scrolling move the page naturally;
-      // once zoomed in or in the full window, freely pan in both axes.
-      if (!full && !own) return;
+      // Trackpad two-finger slide: when on a scrollable page at default fit
+      // zoom (nothing to pan yet), let vertical scrolling move the page
+      // naturally; once zoomed in or in the full window, freely pan in 2D.
+      if (!full && !zoomedIn && dx === 0) return;
       e.preventDefault();
       panLock = now + 280;
       hovering = false;
@@ -1226,6 +1266,7 @@
       try { stage.setPointerCapture(e.pointerId); } catch {}
     });
     stage.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+    stage.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
     stage.addEventListener("pointermove", (e) => {
       const p = pts.get(e.pointerId);
       if (!p) return;
@@ -1282,6 +1323,7 @@
       // the camera: px per place, the place at the stage's middle, and
       // whether the reader holds it (replay.browser.mjs looks there)
       view: () => ({ s: cam, x: panX, y: panY, own }),
+      bounds: () => (big ? { w: big.x1[N - 1] - big.x0[N - 1], h: big.y1[N - 1] - big.y0[N - 1] } : null),
     };
     document.dispatchEvent(new Event("magpie:bird"));
 
