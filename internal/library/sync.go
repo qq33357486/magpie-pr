@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -178,7 +179,7 @@ func (l *Library) syncMCPOnly() *Result {
 			l.syncMCP(t, b, res)
 		}
 	}
-	l.syncProjects(res)
+	l.syncProjectsWith(res, all, true)
 	res.Backup = b.dir
 	if b.dir != "" {
 		pruneBackups()
@@ -307,7 +308,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	}
 	// magpie's copies in a WSL distro no agent there is linked to any more
 	steps = append(steps, func(l *Library) { l.sweepWSLStores(append(slices.Clone(all), gone...), res) })
-	return append(steps, func(l *Library) { l.syncProjects(res) }, func(l *Library) { l.writeSubagentFiles() })
+	return append(steps, func(l *Library) { l.syncProjectsWith(res, all, true) }, func(l *Library) { l.writeSubagentFiles() })
 }
 
 // Sync writes the library into the agents again: after an agent is
@@ -365,7 +366,13 @@ func Sync() (*Result, error) {
 			return err
 		}
 		if memo != nil && mu.held == heldAt+1 {
-			l.hashes, l.untouched = memo.hashes, memo.untouched
+			memo.cacheMu.Lock()
+			hashes := memo.hashes
+			memo.cacheMu.Unlock()
+			l.cacheMu.Lock()
+			l.hashes = hashes
+			l.cacheMu.Unlock()
+			l.untouched = memo.untouched
 		}
 		f(l)
 		if err := l.save(); err != nil {
@@ -802,6 +809,9 @@ type SkillView struct {
 	// Back are the agents it was brought in from: Remove gives it back
 	// to them as they had it (Skill.Home)
 	Back []string `json:"back,omitempty"`
+	// Calls are skills of its repository it calls that the library
+	// doesn't have, or doesn't give the agents it goes to (skill_calls.go)
+	Calls []CallView `json:"calls,omitempty"`
 }
 
 // View is the Library page.
@@ -1255,8 +1265,10 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			// says it came from (#4645)
 			sv.Origin = o.String()
 		}
-		if m, ok := readMeta(skillDir(s.Name)); ok {
+		if b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
+			m := parseMeta(b)
 			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
+			sv.Calls = l.callViews(s, b)
 		} else {
 			sv.Missing = true
 		}

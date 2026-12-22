@@ -1663,7 +1663,7 @@ var (
 )
 
 // CachePath is where the parses are kept between runs.
-func CachePath() string { return filepath.Join(filepath.Dir(catalog.CachePath()), "sessions.json") }
+func CachePath() string { return appdir.Join(filepath.Dir(catalog.CachePath()), "sessions.json") }
 
 // cacheVersion changes when a parse would come out differently, so the
 // parses kept by an older magpie are read again.
@@ -2431,11 +2431,18 @@ func listing(limit, made int) ([]Session, int, bool) {
 // sortSessionFiles puts a session's own file first; for Codex the earliest
 // segment.
 func sortSessionFiles(fs []file) {
-	sort.SliceStable(fs, func(i, j int) bool {
-		if fs[i].main != fs[j].main {
-			return fs[i].main
+	// most sessions are one file, and each is sorted twice as it is listed
+	if len(fs) < 2 {
+		return
+	}
+	slices.SortStableFunc(fs, func(a, b file) int {
+		if a.main != b.main {
+			if a.main {
+				return -1
+			}
+			return 1
 		}
-		return filepath.Base(fs[i].path) < filepath.Base(fs[j].path)
+		return strings.Compare(filepath.Base(a.path), filepath.Base(b.path))
 	})
 }
 

@@ -26,6 +26,24 @@ Windows' title bar takes the new theme within a second. At 1000px and
 420px, in Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to
 see it fail, `BROWSER` narrows a run.
 
+# A page switch styles the page once
+
+`models-switch-restyle.test.cjs` checks that switching between the
+sidebar's pages (My models' Providers, Routing, Routing groups and
+Gateway, and the groups above and below it) writes nothing on `<html>`'s
+style (jimlee0824v2 on X: switching there stuttered, the Library's
+sub-rows didn't). The title bar's room was a custom property on the root, moved
+by each page's title width, so the whole open page was styled a second
+time on every switch; it is on the breadcrumb and the heads that read it
+now, and Settings' tabs up in the title bar still start where it says. A
+write on `<html>` with no plugin page open reads no computed style of it
+(`pushTheme` in pluginpages.js). The open page's shape goes to the row
+picked as one animation of its own, not a style write each frame
+(navglide.js), and rests on its row. Counted, not timed. In every language at
+1100px and 420px (the sidebar opened by its button), Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS`
+and `WIDTHS` narrow a run.
+
 # Dropdown browser regression
 
 `library-bring-in-pinned.test.cjs` checks that Bring in stays at the foot
@@ -3334,6 +3352,21 @@ never the page. All five languages at 980px and 420px, Chromium and
 WebKit; the API is faked, `MAGPIE_ASSETS` selects older assets to see it
 fail, and `ARTIFACT_DIR` keeps screenshots:
 node --test internal/gui/tests/plugin-readme-math.test.cjs
+
+`plugin-readme-mermaid.test.cjs` opens a plugin whose README has
+```mermaid diagrams (magpie-advanced-provider's own lines, then
+privacy-gate's flowchart and powercontext's sequence diagram) and checks
+each is drawn by Mermaid, which the page asks of magpie
+(`vendor/mermaid`) only then, once, and never of another host; a README
+with none loads nothing. Each is a picture of well-formed SVG with its
+labels as SVG text (edge labels, a `<br/>` as two lines), in the window's
+colours, light and dark; HTML and a `click` in a label neither run nor
+load, and a block Mermaid can't read keeps its source. A wide diagram
+scrolls inside its own box at 420px and never the page. All five
+languages at 980px (light) and 420px (dark), Chromium and WebKit; the API
+is faked, `MAGPIE_ASSETS` selects older assets to see it fail, and
+`ARTIFACT_DIR` keeps screenshots:
+node --test internal/gui/tests/plugin-readme-mermaid.test.cjs
 
 `lightweight.test.cjs` checks Settings → General's Lightweight mode row
 (#580): off for a user who never chose, On and Off saved as `lightweight`

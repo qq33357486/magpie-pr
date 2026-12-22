@@ -1912,7 +1912,7 @@ async function loadPlugins(list) {
       continue
     }
     for (const x of r.got) hooks.push(x)
-    if (r.gateway) gatewayHooks.push({ spec: p.spec, options: p.options ?? {}, onRequest: r.gateway.onRequest,
+    if (r.gateway) gatewayHooks.push({ spec: p.spec, options: p.options ?? {}, declared: declaredOptions(p.target), onRequest: r.gateway.onRequest,
       onResponse: r.gateway.onResponse, onSignIn: r.gateway.onSignIn,
       state: { calls: 0, failures: 0, totalMillis: 0, lastOutcome: "idle", lastBytes: 0 } })
     if (!isPi) loaded.push({ spec: p.spec })
@@ -1976,9 +1976,21 @@ const GATEWAY_RUN_LIMIT = 128
 const GATEWAY_RUN_TTL = 15 * 60 * 1000
 // A hook's own timeout: gatewayTimeoutMs, an integer clamped to 100–30000
 // ms (a slow deep recall may take 20s, #5890), or 1000 when it isn't one.
+// The user's saved value wins; with none, the package's own
+// magpie.options.gatewayTimeoutMs, which its options editor shows and its
+// code assumes (Hindsight's 5000 was cut at 1000, plugins#2864).
 // Keep gatewayTimeout in gateway.go the same.
 const GATEWAY_HOOK_LEAST = 100, GATEWAY_HOOK_MOST = 30000
-const gatewayTimeout = (h) => Number.isInteger(h.options.gatewayTimeoutMs) ? Math.min(GATEWAY_HOOK_MOST, Math.max(GATEWAY_HOOK_LEAST, h.options.gatewayTimeoutMs)) : 1000
+const gatewayTimeout = (h) => {
+  const ms = Number.isInteger(h.options.gatewayTimeoutMs) ? h.options.gatewayTimeoutMs : h.declared?.gatewayTimeoutMs
+  return Number.isInteger(ms) ? Math.min(GATEWAY_HOOK_MOST, Math.max(GATEWAY_HOOK_LEAST, ms)) : 1000
+}
+// declaredOptions is a package's magpie.options: what it suggests before
+// the user saves any. A lone hook file has none.
+function declaredOptions(target) {
+  const o = readJSON(path.join(target, "package.json"))?.magpie?.options
+  return o && typeof o === "object" && !Array.isArray(o) ? o : {}
+}
 // The chain's budget: the hooks' timeouts summed within 2–10s, as before,
 // or the longest one's own timeout when that is longer, so a hook given
 // more than 10s gets it (at most 30s). gatewayBudget in gateway.go mirrors it.
@@ -4201,6 +4213,23 @@ function changed(now, was) {
   return !now || secretOf(now) !== secretOf(was) || now.access !== was.access
 }
 
+// authNow is plugin-auth.json's sign-ins as the file holds them now, for
+// a renewal to start from: read past authSeen, a read refused for a moment
+// waited out (readFileSteadyAsync). It throws when the file can't be read,
+// or doesn't parse: the last good read, or the .bak, can be a sign-in older
+// than one another host renewed and saved since, and its refresh token
+// spent already; a vendor that spends one once revoked the whole sign-in
+// when it came again (five WorkBuddy accounts at once, plugins#2156). Not
+// renewed then, the sign-in goes on as it is, and is renewed on a later
+// try.
+async function authNow() {
+  const buf = await readFileSteadyAsync(authPath)
+  if (buf === null) return {}
+  const v = parseAuth(buf.toString("utf8"))
+  if (!v) throw new Error(`plugin-auth.json can't be read (${describeBad(buf)}); not renewed now, so no refresh token is spent twice`)
+  return v
+}
+
 // A plugin that renews a sign-in itself, inside a request (WorkBuddy's
 // renewal before a request once its token is a day old, its renewal after
 // a 401), spent the refresh token outside the lock above: two hosts of one
@@ -4210,9 +4239,11 @@ function changed(now, was) {
 // was killed two seconds in, the vendor having spent the old token and the
 // new one never saved. So the plugin is offered client.auth.lock({path:
 // {id}}, fn): fn(stored) runs holding the account's renewal lock, stored
-// being the sign-in as plugin-auth.json holds it now (read past authSeen),
-// so a token another host renewed and saved meanwhile is taken rather than
-// spent again. What fn saves (auth.set) is saved before the lock is let go.
+// being the sign-in as plugin-auth.json holds it now (authNow), so a token
+// another host renewed and saved meanwhile is taken rather than spent
+// again. When the file can't be read as it is now, fn isn't run and the
+// lock throws: a plugin renews nothing then. What fn saves (auth.set) is
+// saved before the lock is let go.
 // It counts as a renewal while it runs: the host doesn't exit, nor magpie
 // kill it, in the middle of one. Called again for the same account within
 // fn, or from magpie's own renewal (auth.refresh, which holds the lock
@@ -4222,24 +4253,17 @@ const renewHeld = new AsyncLocalStorage() // the accounts whose lock is held her
 const heldWith = (key) => new Set([...(renewHeld.getStore() ?? []), key])
 
 async function underRenewLock(key, fn) {
-  const stored = () => {
-    let all
-    try {
-      all = readAuthState().all
-    } catch {
-      // refused for a moment: the last good read, this host's writes in it
-      all = readAuth()
-    }
-    const v = all[key]
+  const stored = async () => {
+    const v = (await authNow())[key]
     return v === undefined ? undefined : structuredClone(v)
   }
-  if (renewHeld.getStore()?.has(key)) return fn(stored())
+  if (renewHeld.getStore()?.has(key)) return fn(await stored())
   const unlock = await lockRenew(key)
   pending++
   renewLocking++
   tellRenewing()
   try {
-    return await renewHeld.run(heldWith(key), () => fn(stored()))
+    return await renewHeld.run(heldWith(key), async () => fn(await stored()))
   } finally {
     unlock()
     renewLocking--
@@ -4270,8 +4294,16 @@ function renewedWhose(provider) {
 
 async function renewLocked(provider, key, a, was) {
   // read past authSeen: another host renewed it while this one waited,
-  // and its token stands
-  const now = readAuthState().all[key]
+  // and its token stands. A file that can't be read now isn't renewed
+  // from (authNow): the last good read or the .bak can hold a spent token.
+  let now
+  try {
+    now = (await authNow())[key]
+  } catch (e) {
+    failedRenewal(key, was, false, String(e?.message ?? e))
+    send({ event: "log", level: "warn", message: `${renewedWhose(provider)}: ${e?.message ?? e}; the sign-in is kept and renewed on a later try` })
+    return
+  }
   if (changed(now, was)) {
     unrenewed.delete(key)
     forgetAccount(key)

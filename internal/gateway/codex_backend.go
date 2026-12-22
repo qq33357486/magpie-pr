@@ -953,8 +953,9 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 		return nil
 	}
 	others := p.AlsoOn()
-	// one whose sign-in its vendor revoked is the last asked (#1793)
-	revoked := func(o provider.Provider) bool { return provider.SignInMarked(o.Account) }
+	// one whose sign-in its vendor revoked is the last asked (#1793), as
+	// is one signed out otherwise, its refresh refused (signed_out.go)
+	revoked := provider.SignedOut()
 	// one held at its usage cap after those that aren't: the compact is
 	// refused at its cap (compactCapped), not spent past it
 	now := time.Now()
@@ -2229,13 +2230,20 @@ func handedOnOf(r *http.Request) *keptAlive {
 // them: a request handed on to the fallbacks (codexFallBack) after the
 // account was asked as often as it is asked.
 func fallbacksOnly(cands []candidate, pl planned, id, model string) ([]candidate, planned) {
-	own := func(c candidate) bool { return c.p.ID == id && c.model == model }
+	return candsWithout(cands, pl, func(c candidate) bool { return c.p.ID == id && c.model == model })
+}
+
+// candsWithout is cands and pl without the candidates own reports, each
+// list of the plan kept in step with its weights.
+func candsWithout(cands []candidate, pl planned, own func(candidate) bool) ([]candidate, planned) {
 	var kept []candidate
 	var order []Weighed
 	for i, c := range cands {
 		if !own(c) {
 			kept = append(kept, c)
-			order = append(order, pl.order[i])
+			if i < len(pl.order) {
+				order = append(order, pl.order[i])
+			}
 		}
 	}
 	cands, pl.order = kept, order
