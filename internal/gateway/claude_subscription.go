@@ -190,6 +190,8 @@ type subscriptionRun struct {
 	model  string
 	cmd    *exec.Cmd
 	tree   *proc.Tree // cmd once started, with all it starts
+	// words writes the caller's messages so they are taken as text
+	words *callerWords
 	// the read ends of Claude Code's output, and their readers
 	outputs []*os.File
 	reading sync.WaitGroup
@@ -1455,6 +1457,16 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		turn = release
 	}
 	defer turn()
+	// the caller's message goes as text only, by a rule in -p's settings
+	// and by its words (callerWords), or by its words alone: for every
+	// caller, one on this computer included, as what comes through a tunnel
+	// or a proxy here looks like one
+	known := binary.hasTextRule()
+	words := newCallerWords(work, binary.wsl != nil, known)
+	words.print = !tui
+	if known && !tui {
+		args, words.ruled = textOnlyArgs(args), true
+	}
 	// a schema is the request's, of any size: -p is given one that fits
 	// a command line there (startValueMax), and a larger one with its
 	// initialize (initSchema), as the Agent SDK hands it over; Linux
@@ -1574,6 +1586,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	run.appended = req.appendPrompt
 	run.tui = tui
 	run.unpasted = !tui && code == unpastedCode
+	run.words = words
 	run.cachePrefix = prefix
 	if tui {
 		run.safeguards = bytes.Clone(req.Safeguards)
@@ -1684,7 +1697,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		run.inherit(lines, seq)
 		run.mu.Unlock()
 	}
-	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": prompt}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": words.content(prompt)}})
 	if err := run.tell(line); err != nil {
 		run.abort()
 		return nil, nil, err
@@ -2366,7 +2379,7 @@ func (b *subscriptionBridge) resume(req *Request, owner string) (*subscriptionRu
 	// the message's id is the turn's, to rewind to if the client gives up
 	// on it
 	turn := newUUID()
-	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": turn, "message": map[string]any{"role": "user", "content": renderClaudeTurn(since, req.Tools)}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": turn, "message": map[string]any{"role": "user", "content": run.words.content(renderClaudeTurn(since, req.Tools))}})
 	run.mu.Lock()
 	if run.closed {
 		run.mu.Unlock()
@@ -5549,6 +5562,16 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	ownSearches := 0
 	begin := func(id, model string, u cliUsage) {
 		own, theirs, stopped, shown = map[int]bool{}, false, false, false
+		// Anthropic answers on the account's sign-in: a refusal it had
+		// that wasn't known to be one is none (provider/claude_auth.go),
+		// and is gone before the client hears of the answer. Cleared only
+		// at the turn's result, an account that served again was refused
+		// to every request made meanwhile: the result comes after the
+		// reply ends, and after a reply that calls the client's tools only
+		// once they are all answered, minutes on (#11012)
+		if user, own := ownerAccount(r.owned()); user != "" {
+			provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
+		}
 		if inside || cut {
 			inside, cut, refused, syntheticRefusal, refusedDetails = false, false, false, false, nil
 			before, this = before.plus(this, false), Usage{}
@@ -5907,14 +5930,6 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		}
 		if envelope.Type == "result" {
 			retell, answerAsked = false, false
-			if !envelope.IsError {
-				// a turn that went through on the account's sign-in: a
-				// refusal it had that wasn't known to be one is none
-				// (provider/claude_auth.go)
-				if user, own := ownerAccount(r.owned()); user != "" {
-					provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
-				}
-			}
 			defer func() { refusedTill = time.Time{} }() // the next turn's is its own
 			silent, said := !begun, aside
 			begun, aside = false, ""
@@ -8038,7 +8053,7 @@ func (r *subscriptionRun) queue(said string, images []Part) error {
 	}()
 	var content []map[string]any
 	if said != "" {
-		content = append(content, map[string]any{"type": "text", "text": said})
+		content = append(content, map[string]any{"type": "text", "text": r.words.queued(said)})
 	}
 	for _, im := range images {
 		switch {
@@ -8049,7 +8064,7 @@ func (r *subscriptionRun) queue(said string, images []Part) error {
 			content = append(content, map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": im.URL}})
 		}
 	}
-	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": id, "message": map[string]any{"role": "user", "content": content}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": id, "message": map[string]any{"role": "user", "content": r.words.content(content)}})
 	if err := r.tell(line); err != nil {
 		return err
 	}

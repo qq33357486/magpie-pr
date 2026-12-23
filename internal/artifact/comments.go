@@ -51,12 +51,15 @@ const (
 
 // Anchor is where a thread sits on the page: an element, by the path the
 // shell's click or the page's anchorFor makes, and a point in it (x, y,
-// each 0 to 1 of the element's box). Name is a page's own name for the
-// spot (customAnchors), when it places its pins itself.
+// each 0 to 1 of the element's box). W and H, when non-zero, describe a
+// dragged area box relative to the element's box. Name is a page's own
+// name for the spot (customAnchors), when it places its pins itself.
 type Anchor struct {
 	Path string  `json:"path,omitempty"`
 	X    float64 `json:"x"`
 	Y    float64 `json:"y"`
+	W    float64 `json:"w,omitempty"`
+	H    float64 `json:"h,omitempty"`
 	Name string  `json:"name,omitempty"`
 }
 
@@ -78,12 +81,29 @@ type Comment struct {
 // Run is an agent at work on a thread's request.
 type Run struct {
 	Agent string `json:"agent"`
-	// State is working, done or failed
+	// State is waiting, working, done or failed
 	State string    `json:"state"`
 	Error string    `json:"error,omitempty"`
 	At    time.Time `json:"at"`
 	// Version is the version the run published, when it did
 	Version int `json:"version,omitempty"`
+	// By is the magpie that has it, while it hasn't ended (atwork.go)
+	By string `json:"by,omitempty"`
+}
+
+// unended is whether r still waits for its agent, or for its answer.
+func (r *Run) unended() bool {
+	return r != nil && (r.State == "waiting" || r.State == "working")
+}
+
+// shown is r as a reader gets it: which process has it is the store's own.
+func (r *Run) shown() *Run {
+	if r == nil || r.By == "" {
+		return r
+	}
+	s := *r
+	s.By = ""
+	return &s
 }
 
 // Thread is a comment and its replies, at one spot on the page.
@@ -103,6 +123,75 @@ type Thread struct {
 	Resolved bool      `json:"resolved,omitempty"`
 	Comments []Comment `json:"comments"`
 	Run      *Run      `json:"run,omitempty"`
+}
+
+// ListedThread is a thread as the viewer's list has it, for the version
+// the viewer shows.
+type ListedThread struct {
+	Thread
+	// Here is whether the thread is on the version shown; Home is the
+	// version it opens on from another: the one it was started on, or the
+	// newest when that one is unknown or gone
+	Here bool `json:"here"`
+	Home int  `json:"home"`
+}
+
+// ListThreads is ts as the viewer lists them on version n of a. A
+// comment is about the version it was made on, so a thread is on that
+// one, and on each one its conversation went on to: the version that was
+// the newest when an agent answered, the one its run published, and,
+// while a run waits or works, the newest now (the agent publishes before
+// it answers, and the viewer moves there at once). Of those, only the
+// ones that came out after the thread was started: a comment made on an
+// old version isn't brought to a newer one that was there already. A
+// version the page saved itself is the viewer's own work on the page,
+// not a new one to review: it keeps the threads of the version before.
+func ListThreads(a *Artifact, ts []Thread, n int) []ListedThread {
+	vs := a.Versions
+	// from: the version n goes on from, by the page's own saves alone
+	from := n
+	for i := len(vs) - 1; i > 0; i-- {
+		if vs[i].N == from && vs[i].Agent == PageAgent {
+			from = vs[i-1].N
+		}
+	}
+	out := make([]ListedThread, 0, len(ts))
+	for _, t := range ts {
+		l := ListedThread{Thread: t, Home: t.Version}
+		if t.Version <= 0 || a.Version(t.Version) == nil {
+			l.Home = a.Latest().N
+		}
+		on := func(v int) { l.Here = l.Here || from <= v && v <= n }
+		on(l.Home)
+		// a publish is stamped in whole milliseconds (nextStamp)
+		start := t.Created.Truncate(time.Millisecond)
+		newestAt := func(when time.Time) {
+			i, _ := slices.BinarySearchFunc(vs, when, func(v Version, when time.Time) int {
+				if v.At.After(when) {
+					return 1
+				}
+				return -1
+			})
+			if i > 0 && !vs[i-1].At.Before(start) {
+				on(vs[i-1].N)
+			}
+		}
+		for _, c := range t.Comments {
+			if c.Agent != "" {
+				newestAt(c.At)
+			}
+		}
+		if r := t.Run; r != nil {
+			if r.Version > 0 {
+				on(r.Version)
+			}
+			if r.State == "waiting" || r.State == "working" {
+				newestAt(time.Now())
+			}
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 // CommentError is a comment call refused, with the contract's code.
@@ -172,12 +261,22 @@ func CheckAnchor(a *Anchor) (*Anchor, error) {
 			return nil, commentInvalid("an anchor has no control or invisible characters")
 		}
 	}
-	for _, v := range []float64{c.X, c.Y} {
+	for _, v := range []float64{c.X, c.Y, c.W, c.H} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return nil, commentInvalid("an anchor's x and y are numbers")
+			return nil, commentInvalid("an anchor's coordinates are numbers")
 		}
 	}
 	c.X, c.Y = min(max(c.X, 0), 1), min(max(c.Y, 0), 1)
+	if c.W < 0 {
+		c.W = 0
+	} else if c.W > 1 {
+		c.W = 1
+	}
+	if c.H < 0 {
+		c.H = 0
+	} else if c.H > 1 {
+		c.H = 1
+	}
 	return &c, nil
 }
 
@@ -234,6 +333,11 @@ func readThreads(id string) ([]Thread, error) {
 		// unknown, not empty: a write over it would lose every thread
 		return nil, fmt.Errorf("%s: %w", commentsPath(id), err)
 	}
+	for i, t := range f.Threads {
+		if r := t.Run; r.lost(id, t.ID) {
+			f.Threads[i].Run = &Run{Agent: r.Agent, State: "failed", Error: QuitEarly, At: r.At}
+		}
+	}
 	return f.Threads, nil
 }
 
@@ -255,7 +359,11 @@ func writeThreads(id string, ts []Thread) error {
 
 // Threads is the artifact's threads, the oldest first.
 func Threads(id string) ([]Thread, error) {
-	return readThreads(id)
+	ts, err := readThreads(id)
+	for i := range ts {
+		ts[i].Run = ts[i].Run.shown()
+	}
+	return ts, err
 }
 
 // CommentsStamp moves whenever the artifact's comments are written, by
@@ -538,6 +646,9 @@ func SetRun(id, tid string, r *Run) error {
 		if i < 0 {
 			return nil, notFound("thread")
 		}
+		if r.unended() {
+			r.By = me()
+		}
 		ts[i].Run = r
 		return ts, nil
 	})
@@ -553,6 +664,7 @@ func GetThread(id, tid string) (Thread, error) {
 	if i < 0 {
 		return Thread{}, notFound("thread")
 	}
+	ts[i].Run = ts[i].Run.shown()
 	return ts[i], nil
 }
 

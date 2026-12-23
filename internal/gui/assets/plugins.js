@@ -432,7 +432,7 @@
       // anything loaded it: its sheet shows what it found, and Install
       // there installs it past those
       if (r?.held) return draw(), chk((c) => { c.held.set(body.spec, r.held.report); detail(listings?.find((x) => x.package === pkg) || { package: body.spec, name: label(body.spec) }); });
-      for (const e of mine?.plugins || []) if (op === "update" || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
+      for (const e of mine?.plugins || []) if ((op === "update" && !e.off) || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
       await refresh();
       if (done) done();
     } catch (e) {
@@ -827,8 +827,13 @@
       seen.add(name);
     }
   }
+  // The community's own says so by itself; another by its name says where it
+  // is from.
   function showSource(box, l) {
-    if (sameNames.has(listingName(l))) box.append(el("div", "pm-source", l.github?.repo || l.package));
+    if (l.community || !sameNames.has(listingName(l))) return;
+    const src = el("div", "pm-source", l.github?.repo || l.package);
+    src.title = src.textContent;
+    box.append(src);
   }
 
   // who it is from, under its name: magpie's community, its author, or
@@ -847,7 +852,7 @@
     if (l.github) {
       const u = el("span", "pm-chip warn");
       u.append(el("span", "dot"), el("span", "", t("Unreviewed")));
-      u.title = t("repositories their authors tagged {topic} — nobody has reviewed them; read the code before you install one", { topic });
+      u.title = t("repositories their authors tagged {topic} — magpie doesn't review them; read the code before you install one", { topic });
       by.append(u);
     }
     return by;

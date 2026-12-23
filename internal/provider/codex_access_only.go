@@ -71,6 +71,10 @@ func accessOnlyToken(user, lapsed string, a codexAuth, accountID string, force b
 	}
 	msg := accessOnlyLapse(user)
 	_ = editSideLogin("codex", user, func(ls []savedLogin, i int) ([]savedLogin, error) {
+		var now codexAuth
+		if json.Unmarshal(ls[i].Auth, &now) == nil && now.Tokens.AccessToken != tok {
+			return nil, errUnchanged // imported again meanwhile
+		}
 		ls[i].Lapsed = msg
 		return ls, nil
 	})
@@ -139,10 +143,11 @@ var errAccessOnlyHeld = errors.New("Codex on this computer is signed in to this 
 // with time left before one run out or lapsed: an account kept access
 // token only, which Codex is never signed in to, or one with a refresh
 // token, which magpie renews itself as it does an account on beside
-// Codex's (renewSaved). Never one Pi's own login is on (savedLogin.Pi,
-// renewed in Pi's auth.json) or one Codex keeps in another CODEX_HOME
-// (codexHeldIn): it belongs to that agent. With none, the provider is
-// missing and savedButSignedOut says why, as before.
+// Codex's (renewSaved). One Pi's own login is on (savedLogin.Pi, renewed
+// in Pi's auth.json) after those, so an account Pi alone is signed in to
+// is offered with no Codex sign-in (addPiOwn). Never one Codex keeps in
+// another CODEX_HOME (codexHeldIn): it belongs to that Codex. With none,
+// the provider is missing and savedButSignedOut says why, as before.
 func codexStandIn(ls []savedLogin) (savedLogin, bool) {
 	now := time.Now()
 	var picked savedLogin
@@ -155,12 +160,15 @@ func codexStandIn(ls []savedLogin) (savedLogin, bool) {
 		if json.Unmarshal(l.Auth, &a) != nil || a.Tokens.AccessToken == "" {
 			continue
 		}
-		if !l.AccessOnly && (a.Tokens.RefreshToken == "" || l.Pi || codexHeldIn(l) != "") {
+		if !l.AccessOnly && (a.Tokens.RefreshToken == "" || codexHeldIn(l) != "") {
 			continue
 		}
 		rank := 1
 		if l.Lapsed == "" && (!l.AccessOnly || !accessTokenRunOut(a.Tokens.AccessToken, now)) {
-			rank = 2
+			rank = 3
+			if l.Pi {
+				rank = 2
+			}
 		}
 		if rank > best {
 			picked, best = l, rank

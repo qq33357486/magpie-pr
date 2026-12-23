@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/yetone/magpie/internal/lastgood"
 )
 
 // LabsPath is where Sync keeps models.dev's lab catalog (models.json),
@@ -44,16 +46,11 @@ func labsURL() string {
 // readLabs is the lab catalog Sync kept, by "lab/model", or none when it
 // has none or can't be read: the provider catalog answers alone, as it did
 // before there was one.
-func readLabs() map[string]mdModel {
-	b, err := os.ReadFile(LabsPath())
-	if err != nil {
-		return nil
+func readLabs(d *catalogReader) map[string]mdModel {
+	if m := readPieces(LabsPath(), d.labs, nil); len(m) > 0 {
+		return m
 	}
-	var m map[string]mdModel
-	if json.Unmarshal(b, &m) != nil {
-		return nil
-	}
-	return m
+	return readPieces(lastgood.Bak(LabsPath()), d.labs, nil)
 }
 
 // syncLabs fetches the lab catalog into LabsPath, written whole through a
@@ -106,9 +103,19 @@ func labsMissing() bool {
 func labKinEfforts(all map[string]mdProvider) {
 	type kin struct{ id, date string }
 	byFamily := map[string][]kin{}
+	// most loads have a lab model or two to look for, of a family each
+	want := map[string]bool{}
+	for b, x := range labs {
+		if len(efforts[b]) == 0 && thinks[b] && x.Family != "" {
+			want[x.Family] = true
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
 	for _, p := range all {
 		for id, x := range p.Models {
-			if x.Family != "" {
+			if want[x.Family] {
 				byFamily[x.Family] = append(byFamily[x.Family], kin{bareID(id), x.ReleaseDate})
 			}
 		}
