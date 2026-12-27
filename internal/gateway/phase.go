@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/shelf"
 )
 
 // An assistant message in a Responses reply says its phase, as OpenAI's
@@ -186,6 +188,7 @@ func (t *phaseTidy) write(b []byte) []byte {
 type stageBuf struct {
 	b     []byte
 	gone  int    // b's first gone bytes went on, as a view
+	seen  int    // how many of the bytes after them no event ends in (tidyEvents)
 	spare []byte // the array views were given from before b's
 	// b's and spare's arrays when take gave what was held, for free
 	taken, takenSpare []byte
@@ -274,35 +277,47 @@ const (
 	stageArrayMost  = 256 << 10
 )
 
+// stageStart is what a stage with no array left to take starts in: room
+// for the few events a short reply's stage holds at once, which each of
+// them grew afresh from nothing, a doubling at a time. They are kept apart
+// from the sets, so none is in a long reply's way.
+const stageStart = 4 << 10
+
+var stageStarts = shelf.Of[[stageStart]byte]{New: func() *[stageStart]byte { return new([stageStart]byte) }}
+
 // array is the largest array left in the stage's set, the set taken from
-// the pool when the stage first needs one; nil when none is left.
-func (s *stageBuf) array() []byte {
+// the pool when the stage first needs one; when none is left a start, if
+// the n bytes to be held fit in one, else nil.
+func (s *stageBuf) array(n int) []byte {
 	if s.set == nil {
-		if s.set = takeStageSet(); s.set == nil {
-			return nil
+		s.set = takeStageSet()
+	}
+	if s.set != nil {
+		for i, a := range s.set.a {
+			if a != nil {
+				s.set.a[i] = nil
+				return a
+			}
 		}
 	}
-	for i, a := range s.set.a {
-		if a != nil {
-			s.set.a[i] = nil
-			return a
-		}
+	if n > stageStart {
+		return nil
 	}
-	return nil
+	return stageStarts.Get()[:0]
 }
 
 // add puts p after what is held, and is what is held.
 func (s *stageBuf) add(p []byte) []byte {
 	if s.gone > 0 {
 		if s.spare == nil {
-			s.spare = s.array()
+			s.spare = s.array(len(s.b) - s.gone + len(p))
 		}
 		next := append(append(s.spare[:0], s.b[s.gone:]...), p...)
 		s.spare, s.b, s.gone = s.b[:0], next, 0
 		return s.b
 	}
 	if s.b == nil {
-		s.b = s.array()
+		s.b = s.array(len(p))
 	}
 	s.b = append(s.b, p...)
 	return s.b
@@ -312,6 +327,7 @@ func (s *stageBuf) add(p []byte) []byte {
 func (s *stageBuf) give(n int) []byte {
 	v := s.b[s.gone : s.gone+n : s.gone+n]
 	s.gone += n
+	s.seen = max(0, s.seen-n)
 	return v
 }
 
@@ -323,7 +339,7 @@ func (s *stageBuf) take() []byte {
 	if s.taken == nil && s.takenSpare == nil {
 		s.taken, s.takenSpare = s.b, s.spare
 	}
-	s.b, s.spare, s.gone = nil, nil, 0
+	s.b, s.spare, s.gone, s.seen = nil, nil, 0, 0
 	return b
 }
 
@@ -338,6 +354,8 @@ func (s *stageBuf) free() {
 		if c := cap(a); c >= stageArrayLeast && c <= stageArrayMost {
 			keep[n] = a[:0]
 			n++
+		} else if c == stageStart {
+			stageStarts.Put((*[stageStart]byte)(a[:stageStart]))
 		}
 	}
 	if set != nil {
@@ -364,16 +382,19 @@ func (s *stageBuf) free() {
 // tidyEvents is each whole event held through event, the events gone from
 // what is held. Events event gives back as they came go on as a view of
 // the held bytes; from the first it changes or holds back, what goes on is
-// built anew.
+// built anew. What is left is looked through once, not again from its start
+// at every write: an event of 24 MB, a picture in its data, comes in some
+// 750 reads, and was 9 GB of looking for its end in each stage.
 func tidyEvents(s *stageBuf, event func(ev []byte) []byte) (out []byte) {
 	held := s.b[s.gone:]
-	at := 0
+	at, seen := 0, s.seen
 	var built []byte
 	for {
-		n := eventEnd(held[at:])
+		n := eventEndFrom(held[at:], seen)
 		if n < 0 {
 			break
 		}
+		seen = 0
 		ev := held[at : at+n : at+n]
 		r := event(ev)
 		if built == nil && sameBytes(r, ev) {
@@ -387,6 +408,7 @@ func tidyEvents(s *stageBuf, event func(ev []byte) []byte) (out []byte) {
 		at += n
 	}
 	v := s.give(at)
+	s.seen = eventUnended(held[at:])
 	if built != nil {
 		return built
 	}
@@ -394,6 +416,17 @@ func tidyEvents(s *stageBuf, event func(ev []byte) []byte) (out []byte) {
 		return nil
 	}
 	return v
+}
+
+// lineEnded is where held's last newline is, or -1. Only its last n bytes
+// are looked through, what this write added: a stage that sends on whole
+// lines holds none before them.
+func lineEnded(held []byte, n int) int {
+	from := max(0, len(held)-n)
+	if i := bytes.LastIndexByte(held[from:], '\n'); i >= 0 {
+		return from + i
+	}
+	return -1
 }
 
 // lineEdits is a stage's lines with some of their data written anew: nil
@@ -485,9 +518,19 @@ func eventData(ev []byte) []byte {
 
 // withData is ev with its data lines put back as data.
 func withData(ev, data []byte) []byte {
-	var out []byte
 	put := false
-	for _, line := range bytes.SplitAfter(ev, []byte("\n")) {
+	if bytes.IndexByte(data, '\n') >= 0 {
+		// data of an event that came over several data lines (eventData
+		// joined them): each stays a data line of its own
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\ndata: "))
+	}
+	out := make([]byte, 0, len(ev)+len("data: ")+len(data))
+	for len(ev) > 0 {
+		line := ev
+		if i := bytes.IndexByte(ev, '\n'); i >= 0 {
+			line = ev[:i+1]
+		}
+		ev = ev[len(line):]
 		body := bytes.TrimRight(line, "\r\n")
 		if bytes.HasPrefix(body, []byte("data:")) {
 			if !put {

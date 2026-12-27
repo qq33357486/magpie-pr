@@ -11,8 +11,13 @@ navHides(); // the pages built-in plugins switched off have, from boot.js
 // gateway mode that is Providers, Agents too while it stays (no agents here).
 // the pages the window can open on besides the first (Agents)
 const OPEN_VIEWS = ["providers", "plugins", "settings", ...magpie.pages()];
+// a page's button pressed before app.js was there (layout.js) is what the
+// reader asked for last: the window opens on it, not on the address's page or
+// the one kept, and the address names it from then on (show)
+const early = window.earlyPress?.();
+const earlyView = !early || early.hidden ? "" : early.id === "prefs" ? "settings" : early.dataset.view || "";
 function keptView() {
-  const asked = params.get("view");
+  const asked = earlyView || params.get("view");
   if (asked === "agents" || OPEN_VIEWS.includes(asked)) return asked;
   let v = "";
   try { v = localStorage.getItem("magpie.lastView") || ""; } catch { /* none kept */ }
@@ -22,16 +27,19 @@ function keptView() {
   startWant = asked || v;
   return OPEN_VIEWS.includes(v) ? v : "";
 }
-let startWant = "";
-const leftView = keptView(), firstView = mode === "window" ? leftView || (navMine().includes("agents") || gatewayMode ? "providers" : "") : "";
+// startWant and startView are var, so pluginpages.js can ask the window for
+// them before this script has run
+var startWant;
+const firstView = mode === "window" ? keptView() || (navMine().includes("agents") || gatewayMode ? "providers" : "") : "";
 // pluginpages.js opens a plugin's page (startWant) while the window is still
 // on the page it started on: Providers in gateway mode (Docker, magpie web;
 // chen on Discord: a reload of a plugin's page there landed on Providers).
 // Both are read before show() keeps the first page as the one left.
-const startView = firstView || "agents";
+var startView = firstView || "agents";
 // from the tray panel's More in Plugins (q): Discover, once show() picked the tab (#3579)
-if (OPEN_VIEWS.includes(firstView)) show(firstView).then(() => view === "plugins" && params.has("q") && window.pluginQuery?.(params.get("q")));
+if (OPEN_VIEWS.includes(firstView) || earlyView && firstView) show(firstView).then(() => view === "plugins" && params.has("q") && window.pluginQuery?.(params.get("q")));
 else if (mode === "window" && !gatewayMode && !sideNav()) slide($("#nav"), "nav");
 // in gateway mode the first page is Providers, Agents' tab gone unless none is here
 if (gatewayMode) setGatewayMode(true, gatewayWhy);
 load();
+if (early?.id === "find" && early.getClientRects().length) early.click();

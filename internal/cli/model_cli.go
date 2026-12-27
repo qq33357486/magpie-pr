@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // A model's name and reasoning levels, from the terminal: magpie model.
@@ -346,7 +346,7 @@ func modelEfforts(args []string) error {
 			return nil
 		}
 		if len(all) == 0 {
-			fmt.Println(muted.Render(id+" has no reasoning levels known"), faint.Render("· give it some of "+strings.Join(provider.Levels, ", ")))
+			fmt.Println(muted.Render(id+" has no reasoning levels known"), faint.Render("· give it some of "+strings.Join(p.HandLevels(model), ", ")))
 			return nil
 		}
 		if given {
@@ -490,11 +490,12 @@ func modelPrice(args []string) error {
 			fmt.Println(faint.Render("  · a price you gave is not usable and is ignored"))
 		default:
 			from := "what its provider lists, else its maker's on models.dev"
-			_, listed := p.ListPrice(model)
-			_, made := provider.MakerPrice(model)
 			st := settings.Load()
-			if _, same := provider.SamePriceIn(st, p.ID, model); same && !listed && !made {
-				from = "the maker's price of " + provider.SameAsIn(st, p.ID, model) + " on models.dev, which you said it is the same as"
+			_, listed, _ := p.Pricer().Prices(&st, model)
+			_, made := provider.MakerPrice(model)
+			_, said := provider.SaidBeforeDated(&st, p.ID, model)
+			if _, same := provider.SamePriceIn(&st, p.ID, model); same && !listed && (!made || said) {
+				from = "the maker's price of " + provider.SameAsIn(&st, p.ID, model) + " on models.dev, which you said it is the same as"
 			} else if p.RemotePriced(model) {
 				from = "what the other magpie counts it at"
 			} else if c := p.EndpointCatalog(); c != "" {
@@ -632,7 +633,7 @@ func anyModelPrice(ref string, rest []string) error {
 			fmt.Println(faint.Render("  · what you said this model costs from any provider · --reset takes that away"))
 			return nil
 		}
-		if like := provider.PriceLikeIn(settings.Load(), model); like != "" {
+		if like := provider.PriceLikeIn(settings.Ref(), model); like != "" {
 			pr, _ := provider.MakerPrice(like)
 			fmt.Println(bold.Render(perMillion(pr)), muted.Render("· "+key))
 			fmt.Println(faint.Render("  · the price of " + like + ", which you said it is counted at · --reset takes that away"))
@@ -715,7 +716,7 @@ func resetModelPrice(ref string) error {
 	if strings.HasPrefix(key, settings.AnyProvider) {
 		// a link to another model's price goes with it, as the Set price
 		// sheet's Restore default takes both
-		if m := strings.TrimPrefix(key, settings.AnyProvider); provider.PriceLikeIn(s, m) != "" {
+		if m := strings.TrimPrefix(key, settings.AnyProvider); provider.PriceLikeIn(&s, m) != "" {
 			if err := provider.SetPriceLike(m, ""); err != nil {
 				return err
 			}

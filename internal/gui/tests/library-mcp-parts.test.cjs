@@ -97,11 +97,16 @@ const laidOut = (page) => page.evaluate(() => {
 });
 
 // the segment's thumb comes to rest under the part picked
-const settled = (page) => page.waitForFunction(() => {
-  const bar = document.querySelector("#view-library .lib-mcpparts");
-  const on = bar?.querySelector(".opt.on")?.getBoundingClientRect(), th = bar?.querySelector(".thumb")?.getBoundingClientRect();
-  return on && (!th || (Math.abs(th.left - on.left) < 1.5 && Math.abs(th.width - on.width) < 1.5));
-});
+const settled = async (page) => {
+  // the part is brought into sight in the frame after a redraw, before it is
+  // painted: read once that frame has run
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+  await page.waitForFunction(() => {
+    const bar = document.querySelector("#view-library .lib-mcpparts");
+    const on = bar?.querySelector(".opt.on")?.getBoundingClientRect(), th = bar?.querySelector(".thumb")?.getBoundingClientRect();
+    return on && (!th || (Math.abs(th.left - on.left) < 1.5 && Math.abs(th.width - on.width) < 1.5));
+  });
+};
 
 const parts = (page) => page.locator("#view-library .lib-mcpparts .opt").evaluateAll((os) => os.map((o) => [o.dataset.seg, o.textContent.trim(), o.getAttribute("aria-pressed")]));
 
@@ -124,7 +129,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const page = await ctx.newPage();
         page.setDefaultTimeout(15000);
         page.setDefaultNavigationTimeout(60000);
-        page.on("pageerror", (e) => { if (!/due to access control checks/.test(e.message)) errors.push(e.message); }); // a goto in WebKit can cut off a fetch (#1350)
+        page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", server(lang, theme, st));
         const v = page.locator("#view-library");
         const load = async () => {
@@ -158,6 +163,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(await v.locator(".lib-serverhead .lib-select").count(), "Select");
         assert.ok(await v.locator(".lib-serverhead .lib-barmore").count(), "⋯");
         assert.equal(await v.locator(".after-list").count(), 1, "Add server");
+        // its words start where the note over the list does (yetone)
+        const [note, add] = await page.evaluate(() => [".lib-intro", ".after-list .text"].map((x) => {
+          const r = document.createRange();
+          r.selectNodeContents(document.querySelector("#view-library " + x));
+          return r.getBoundingClientRect().left;
+        }));
+        assert.ok(Math.abs(note - add) < 0.6, `the note starts at ${note}, Add server at ${add}`);
         for (const x of [".lib-hub", ".lib-hubcoderow", ".lib-hubtoolsrow", ".lib-hubnoterow", ".lib-foundhead", ".mk"]) assert.equal(await v.locator(x).count(), 0, x + " in the library's part");
         await settled(page);
         assert.deepEqual(await laidOut(page), [], "laid out, library");

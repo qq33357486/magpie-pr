@@ -29,7 +29,7 @@ func renamesTold(t *testing.T) *[][2]string {
 func pickedOnRelay4(s *settings.Settings) {
 	for _, p := range []*string{
 		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.SpeechToText, &s.TextToSpeech, &s.RedactRouteTo,
-		&s.CodexTitles, &s.CodexDescriptions, &s.CodexPredictions, &s.CodexSuggestions,
+		&s.CodexTitles, &s.CodexDescriptions, &s.CodexPredictions, &s.CodexSuggestions, &s.CodexSmallModel,
 		&s.CodexAutoReview, &s.CodexImages, &s.CodexSubagentModel, &s.CodexCompactModel,
 		&s.AgySubagentModel, &s.DesktopSubagentModel, &s.DshCompactModel,
 		&s.GroupDraft,
@@ -50,6 +50,7 @@ func pickedOnRelay4(s *settings.Settings) {
 	s.AgentContexts = map[string]map[string]int{"codex": {"relay4/m1": 100000, "relay4/*": 200000, "group/fast": 50000, "*": 300000}}
 	s.UsageBound = map[string]string{"relay4": "other", "quota-src": "relay4"}
 	s.UsageCleared = []settings.UsageClear{{Provider: "relay4", Model: "m1", At: 1}, {Provider: "other", At: 2}}
+	s.TranslateSkills = map[string]string{"relay4": settings.SkillsTranslated, "other": settings.SkillsAsWritten}
 	s.RelayCheckins = map[string]bool{"relay4": true, "other": true}
 	s.CheckinAtOf = map[string]string{"relay:relay4": "08:30", "relay:other": "09:00", "trae": "10:00"}
 	s.ClockZones = map[string]string{"checkinAtOf/relay:relay4": "Asia/Shanghai", "checkinAtOf/trae": "UTC"}
@@ -65,7 +66,7 @@ func wantOnRelay5(t *testing.T, s settings.Settings) {
 		"Vision": s.Vision, "Translate": s.Translate, "ImageGen": s.ImageGen, "VideoGen": s.VideoGen,
 		"SpeechToText": s.SpeechToText, "TextToSpeech": s.TextToSpeech,
 		"RedactRouteTo": s.RedactRouteTo, "CodexDescriptions": s.CodexDescriptions,
-		"CodexPredictions": s.CodexPredictions, "CodexSuggestions": s.CodexSuggestions,
+		"CodexPredictions": s.CodexPredictions, "CodexSuggestions": s.CodexSuggestions, "CodexSmallModel": s.CodexSmallModel,
 		"CodexAutoReview": s.CodexAutoReview, "CodexImages": s.CodexImages, "CodexSubagentModel": s.CodexSubagentModel,
 		"CodexCompactModel": s.CodexCompactModel, "AgySubagentModel": s.AgySubagentModel,
 		"DesktopSubagentModel": s.DesktopSubagentModel, "DshCompactModel": s.DshCompactModel,
@@ -96,6 +97,7 @@ func wantOnRelay5(t *testing.T, s settings.Settings) {
 	check("AgentContexts", s.AgentContexts, map[string]map[string]int{"codex": {"relay5/m1": 100000, "relay5/*": 200000, "group/fast": 50000, "*": 300000}})
 	check("UsageBound", s.UsageBound, map[string]string{"relay5": "other", "quota-src": "relay5"})
 	check("UsageCleared", s.UsageCleared, []settings.UsageClear{{Provider: "relay5", Model: "m1", At: 1}, {Provider: "other", At: 2}})
+	check("TranslateSkills", s.TranslateSkills, map[string]string{"relay5": settings.SkillsTranslated, "other": settings.SkillsAsWritten})
 	check("RelayCheckins", s.RelayCheckins, map[string]bool{"relay5": true, "other": true})
 	check("CheckinAtOf", s.CheckinAtOf, map[string]string{"relay:relay5": "08:30", "relay:other": "09:00", "trae": "10:00"})
 	check("ClockZones", s.ClockZones, map[string]string{"checkinAtOf/relay:relay5": "Asia/Shanghai", "checkinAtOf/trae": "UTC"})

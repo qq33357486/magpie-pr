@@ -65,16 +65,30 @@
   const day = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-  // the bird's outline, for the places; without it, a round lattice
-  const outline = new Promise((ok) => {
+  // the bird's outline, for the places; without it, a round lattice.
+  // Rasterize the SVG <path> directly via Path2D so mobile browsers that
+  // default an SVG <img> to 300x150 (2:1) never squish the 44x44 silhouette to
+  // 0.5x width when drawImage(img, 0, 0, S, S) runs (chen on Discord).
+  const loadImg = (src) => new Promise((ok) => {
     const img = new Image();
     img.onload = () => ok(img);
     img.onerror = () => ok(null);
-    img.src = "/img/magpie-small.svg";
+    img.src = src;
   });
+  const outline = fetch("/img/magpie-small.svg")
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((txt) => {
+      const dm = txt.match(/\bd="([^"]+)"/);
+      if (!dm || typeof Path2D !== "function") return loadImg("/img/magpie-small.svg");
+      const vm = txt.match(/viewBox="([\d.\s-]+)"/);
+      const vb = vm ? vm[1].trim().split(/\s+/).map(Number) : [0, 0, 44, 44];
+      const [vx, vy, vw, vh] = vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb : [0, 0, 44, 44];
+      return { path: new Path2D(dm[1]), vx, vy, vw, vh, rule: /fill-rule="evenodd"/i.test(txt) ? "evenodd" : "nonzero" };
+    })
+    .catch(() => loadImg("/img/magpie-small.svg"));
   fetch("/contributors/replay.json")
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => outline.then((img) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, img); }))
+    .then((d) => outline.then((shape) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, shape); }))
     .catch(() => {});
 
   // strong ease-out (the site's curve for things appearing)
@@ -102,7 +116,22 @@
     const mc = document.createElement("canvas");
     mc.width = mc.height = S;
     const mg = mc.getContext("2d", { willReadFrequently: true });
-    mg.drawImage(img, 0, 0, S, S);
+    if (img && img.path) {
+      const sc = S / Math.max(img.vw, img.vh);
+      const ox = (S - img.vw * sc) / 2 - img.vx * sc;
+      const oy = (S - img.vh * sc) / 2 - img.vy * sc;
+      mg.setTransform(sc, 0, 0, sc, ox, oy);
+      mg.fillStyle = "#000";
+      mg.fill(img.path, img.rule);
+      mg.setTransform(1, 0, 0, 1, 0, 0);
+    } else if (img) {
+      const nw = img.naturalWidth || S, nh = img.naturalHeight || S;
+      const sc = S / Math.min(nw, nh);
+      const dw = nw * sc, dh = nh * sc;
+      mg.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    } else {
+      return null;
+    }
     const a = mg.getImageData(0, 0, S, S).data;
     const D = new Float32Array(S * S);
     let minX = S, maxX = 0, minY = S, maxY = 0, areaPx = 0;
@@ -349,7 +378,10 @@
     // (chen on Discord, 2026-12-21-B4): fetches 240px GitHub / 400px X
     // portraits ONLY for faces currently visible in the zoomed viewport,
     // bounded by an LRU of HI_MAX images so full-bird memory stays flat.
+    // A page whose server keeps avatars (magpie's plugin page) names it in
+    // data-avatars; without one they come from GitHub and X themselves.
     const HI_MAX = 160, HI_FLIGHTS = 12;
+    const FROM = root.dataset.avatars || "", HD_FROM = FROM && FROM + "/hd";
     const hiCache = new Map(), hiQueued = new Set(), hiBad = new Set();
     const hiQueue = [];
     let hiInFlight = 0, hiReady = [];
@@ -398,12 +430,17 @@
             done();
           });
         };
-        im.onerror = () => { hiQueued.delete(i); hiBad.add(i); done(); };
-        im.src = src;
+        const failed = () => { hiQueued.delete(i); hiBad.add(i); done(); };
+        im.onerror = HD_FROM ? () => { im.onerror = failed; im.src = src; } : failed;
+        im.src = HD_FROM ? HD_FROM + "?u=" + encodeURIComponent(d.p[i][1]) : src;
       }
     };
+    // Only for a reader who has zoomed in: while the bird builds, its first
+    // faces are larger than the sprites too, and their portraits would be
+    // fetched ahead of the faces still on their way (chen on Discord).
+    const zoomedIn = () => own && cam > target() * 1.02;
     const needHi = (i) => {
-      if (!d.p[i][1] || hiBad.has(i)) return;
+      if (!d.p[i][1] || hiBad.has(i) || !zoomedIn()) return;
       const hit = hiCache.get(i);
       if (hit) {
         hiCache.delete(i);
@@ -418,29 +455,39 @@
     };
 
     const queue = [];
-    let qi = 0, inFlight = 0, open = false;
-    const FLIGHTS = 16;
+    let qi = 0, inFlight = 0, open = false, sent = false;
+    const FLIGHTS = 32, BIG = 32; // the first BIG faces are drawn large: they keep the full picture
+    const early = new Set();
+    // the smallest picture that fills a sprite
+    const loUrl = (src) => {
+      if (/^https:\/\/avatars\.githubusercontent\.com\//.test(src)) return src.replace(/([?&])s=\d+/, `$1s=${SPRITE}`);
+      if (/^https:\/\/pbs\.twimg\.com\/profile_images\//.test(src)) return src.replace(/_bigger(?=\.\w+$|$)/, "_normal");
+      return src;
+    };
+    const landed = (i, im) => {
+      const av = packAvatar(im, early.has(i));
+      if (hiCache.has(i)) av.hi = hiCache.get(i);
+      av.at = slot[i] >= 0 ? performance.now() : 0;
+      faces[i] = av;
+      if (kept[i] === 1) fading.push(i);
+      wake();
+    };
     const pump = () => {
       while (open && inFlight < FLIGHTS && qi < queue.length) {
         const i = queue[qi++], im = new Image();
+        if (faces[i]) continue; // came another way
         inFlight++;
         im.referrerPolicy = "no-referrer";
         im.decoding = "async";
         const done = () => { inFlight--; pump(); };
         im.onload = () => {
           (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(() => {
-            // Keep full-res img only for the first ~30 early faces when zoomed > 48px
-            const av = packAvatar(im, slot[i] >= 0 && slot[i] < 32);
-            if (hiCache.has(i)) av.hi = hiCache.get(i);
-            av.at = slot[i] >= 0 ? performance.now() : 0;
-            faces[i] = av;
-            if (kept[i] === 1) fading.push(i);
-            wake();
+            if (!faces[i]) landed(i, im);
             done();
           });
         };
         im.onerror = done;
-        im.src = d.p[i][1];
+        im.src = early.has(i) ? d.p[i][1] : loUrl(d.p[i][1]);
       }
       if (qi > 512 && qi === queue.length) { queue.length = 0; qi = 0; }
     };
@@ -460,15 +507,82 @@
       queue.splice(qi, 0, i);
       pump();
     };
+    // Every face in the order they arrive, from the start: asked for only as
+    // the bird reached them, the outermost ring stayed letters on a slow
+    // line (chen on Discord).
+    const loadAll = () => {
+      const seq = [], got = new Uint8Array(N);
+      for (const p of evP) if (!got[p]) { got[p] = 1; seq.push(p); if (seq.length <= BIG) early.add(p); }
+      const direct = () => { for (const i of seq) load(i); };
+      if (!FROM || !window.ReadableStream) { direct(); return; }
+      const by = new Map();
+      for (const i of seq) if (d.p[i][1]) { const a = by.get(d.p[i][1]); if (a) a.push(i); else by.set(d.p[i][1], [i]); }
+      stored(by, direct);
+    };
+    // The faces the page's server keeps, in one answer (a browser opens only
+    // six connections to it): each is its address's length, the address, the
+    // picture's length and the picture; an empty one the server couldn't get.
+    // What it doesn't bring, or is slow about, comes from GitHub and X.
+    const stored = async (by, direct) => {
+      // slow: three seconds of waiting with nothing read. Counted in ticks, so
+      // a page held up (or its pictures decoding) isn't the server's silence.
+      let quiet = 0, waiting = true;
+      const timer = setInterval(() => { if (waiting && ++quiet === 12) direct(); }, 250);
+      const show = (addr, bytes) => {
+        const is = by.get(addr);
+        if (!is) return;
+        if (!bytes.length) { for (const i of is) load(i); return; }
+        const blob = new Blob([bytes]);
+        const pic = window.createImageBitmap ? createImageBitmap(blob) : new Promise((ok, no) => {
+          const im = new Image(), u = URL.createObjectURL(blob);
+          im.onload = () => { URL.revokeObjectURL(u); ok(im); };
+          im.onerror = () => { URL.revokeObjectURL(u); no(); };
+          im.src = u;
+        });
+        return pic.then((im) => {
+          for (const i of is) if (!faces[i]) landed(i, im);
+          if (im.close && !is.some((i) => early.has(i))) im.close();
+        }, () => { for (const i of is) load(i); });
+      };
+      try {
+        const r = await fetch(FROM);
+        if (!r.ok || !r.body) throw new Error("no avatars");
+        const rd = r.body.getReader(), td = new TextDecoder();
+        let buf = new Uint8Array(0), at = 0;
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          quiet = 0;
+          waiting = false;
+          const rest = buf.length - at, next = new Uint8Array(rest + value.length);
+          next.set(buf.subarray(at)); next.set(value, rest);
+          buf = next; at = 0;
+          const v = new DataView(buf.buffer), batch = [];
+          for (;;) {
+            if (buf.length - at < 2) break;
+            const an = v.getUint16(at);
+            if (buf.length - at < 6 + an) break;
+            const n = v.getUint32(at + 2 + an), from = at + 6 + an;
+            if (buf.length - from < n) break;
+            batch.push(show(td.decode(buf.subarray(at + 2, at + 2 + an)), buf.slice(from, from + n)));
+            at = from + n;
+          }
+          await Promise.all(batch);
+          waiting = true;
+        }
+      } catch { /* the rest is fetched directly */ }
+      clearInterval(timer);
+      direct();
+    };
 
     // --- the history so far, by step ---
-    let pos = 0, T = 0, ei = 0, vi = -1, placed = 0, ahead = 0;
+    let pos = 0, T = 0, ei = 0, vi = -1, placed = 0;
     // someone the list sent here (show, below): their face glows blue
     let found = -1, foundAt = 0, foundY = NaN, foundStill = 0, foundAsked = 0, foundX = 0, foundYs = 0, hovering = false;
     const slot = new Int32Array(N).fill(-1), order = [], born = new Float64Array(N), lit = new Float64Array(N);
     let threads = [], rings = [], waves = [], litNow = [], cam = MAXPX, panX = 0, panY = 0, feedAt = 0, lastBeat = -1, lastPhrase = -1;
     const reset = () => {
-      pos = 0; T = 0; ei = 0; ahead = 0; vi = -1; placed = 0; slot.fill(-1); order.length = 0; born.fill(-1e9); lit.fill(-1e9);
+      pos = 0; T = 0; ei = 0; vi = -1; placed = 0; slot.fill(-1); order.length = 0; born.fill(-1e9); lit.fill(-1e9);
       threads = []; rings = []; waves = []; litNow = []; lastBeat = -1; lastPhrase = -1; feed.textContent = "";
       found = -1;
     };
@@ -477,15 +591,13 @@
       pos = Math.min(STEPS, p);
       T = Math.min(END, (pos / STEPS) * END);
       const upto = pos >= STEPS ? STEPS : Math.floor(pos);
-      if (ahead < ei) ahead = ei;
-      while (ahead < evS.length && evS[ahead] <= upto + 20) load(evP[ahead++]);
       while (vi + 1 < V && d.t[vi + 1] <= T) vi++;
       let group = [], gv = -1;
       const tie = () => { if (group.length > 1 && threads.length < 40) threads.push({ ps: group.slice(0, 8), at: now, k: level(pos) }); group = []; };
       while (ei < evS.length && evS[ei] <= upto) {
         const i = evP[ei], v = evV[ei]; ei++;
         if (slot[i] < 0) {
-          slot[i] = placed++; order.push(i); born[i] = quiet ? -1e9 : now; load(i);
+          slot[i] = placed++; order.push(i); born[i] = quiet ? -1e9 : now;
           if (!quiet && now - feedAt > 140) { feedAt = now; arrive(d.p[i][0]); }
         } else if (!quiet) { if (now - lit[i] >= PULSE) litNow.push(i); lit[i] = now; }
         if (!quiet) { if (v !== gv) { tie(); gv = v; } group.push(i); }
@@ -537,8 +649,12 @@
       if (big) [hw, hh, mx, my] = extent();
       else { const e = placed ? cells[Math.min(placed, cells.length) - 1].e : HOLE + 1; hw = e * ax; hh = e * ay; }
       // a bird wider than the view goes as far as its edge meeting the view's,
-      // a narrower one as far as the view's edge meeting its own
-      const fx = Math.abs(hw + .7 - (w / 2 - 12) / c), fy = Math.abs(hh + .7 - (h / 2 - 22) / c);
+      // a narrower one as far as the view's edge meeting its own — plus enough
+      // slack on the fit axis so middle/left dragging pans freely in both axes
+      // even before zooming in (chen B20-1), while keeping the bird on stage.
+      const slackX = ((w / 2 - 12) / c) * 0.45, slackY = ((h / 2 - 22) / c) * 0.45;
+      const fx = Math.max(Math.abs(hw + .7 - (w / 2 - 12) / c), slackX);
+      const fy = Math.max(Math.abs(hh + .7 - (h / 2 - 22) / c), slackY);
       return [c, Math.max(mx - fx, Math.min(mx + fx, x)), Math.max(my - fy, Math.min(my + fy, y))];
     };
     const hold = () => { [cam, panX, panY] = held(cam, panX, panY); };
@@ -1166,13 +1282,20 @@
       const dx = e.deltaX * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? w : 1);
       const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? h : 1);
       const p = spot(e);
-      // Pinch (ctrl/cmd + wheel) always zooms; a discrete mouse wheel
-      // (line/page mode, or vertical-only 120-unit wheelDelta / 100px step)
-      // zooms about the cursor; a trackpad's two-finger slide pans freely in
-      // 2D instead of zooming awkwardly (chen on Discord, 2026-12-21-B4).
+      // Pinch (ctrl/cmd + wheel) always zooms; a mouse wheel (line/page mode,
+      // 120-unit wheelDelta, or >=40px vertical step across Windows DPI scaling)
+      // zooms about the cursor; on a non-scrolling pane at default fit zoom,
+      // any vertical wheel also zooms (chen B20-1). A trackpad two-finger slide
+      // pans freely in 2D once zoomed in (or fullscreen).
       const wd = Math.abs(e.wheelDeltaY || 0);
       const ady = Math.abs(dy);
-      const discrete = e.deltaMode !== 0 || (dx === 0 && ((wd > 0 && wd % 120 === 0) || (ady >= 100 && (ady % 100 === 0 || ady % 120 === 0))));
+      const zoomed = cam > target() * 1.02;
+      const pageCanScroll = document.documentElement.scrollHeight > (window.innerHeight || 0) + 4;
+      const discrete = e.deltaMode !== 0 || (dx === 0 && (
+        (wd > 0 && wd % 120 === 0) ||
+        ady >= 40 ||
+        (!pageCanScroll && !zoomed && ady > 0)
+      ));
       const doZoom = e.ctrlKey || e.metaKey || (discrete && now >= panLock) || (dx === 0 && now < zoomLock);
       if (doZoom) {
         e.preventDefault();
@@ -1181,10 +1304,10 @@
         hover(e); // the face under the cursor now
         return;
       }
-      // Trackpad two-finger slide: when on the page at default fit zoom
-      // (nothing to pan yet), let vertical scrolling move the page naturally;
-      // once zoomed in or in the full window, freely pan in both axes.
-      if (!full && !own) return;
+      // Trackpad two-finger slide: when on a scrollable page at default fit
+      // zoom (nothing to pan yet), let vertical scrolling move the page
+      // naturally; once zoomed in or in the full window, freely pan in 2D.
+      if (!full && !zoomed && dx === 0) return;
       e.preventDefault();
       panLock = now + 280;
       hovering = false;
@@ -1226,6 +1349,7 @@
       try { stage.setPointerCapture(e.pointerId); } catch {}
     });
     stage.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+    stage.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
     stage.addEventListener("pointermove", (e) => {
       const p = pts.get(e.pointerId);
       if (!p) return;
@@ -1282,6 +1406,7 @@
       // the camera: px per place, the place at the stage's middle, and
       // whether the reader holds it (replay.browser.mjs looks there)
       view: () => ({ s: cam, x: panX, y: panY, own }),
+      bounds: () => (big ? { w: big.x1[N - 1] - big.x0[N - 1], h: big.y1[N - 1] - big.y0[N - 1] } : null),
     };
     document.dispatchEvent(new Event("magpie:bird"));
 
@@ -1292,7 +1417,7 @@
     matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", recolour);
     layout();
     let loaded = document.readyState === "complete", near = false;
-    const gate = () => { if (!open && loaded && near) { open = true; pump(); pumpHi(); } };
+    const gate = () => { if (!open && loaded && near) { open = true; if (!sent) { sent = true; loadAll(); } pump(); pumpHi(); } };
     if (!loaded) addEventListener("load", () => { loaded = true; gate(); }, { once: true });
     new IntersectionObserver((es) => {
       near = es[es.length - 1].isIntersecting; gate();

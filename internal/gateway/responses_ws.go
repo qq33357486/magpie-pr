@@ -63,11 +63,12 @@ func wantsSocket(r *http.Request) bool {
 }
 
 // socketEntry is where a request reaches the gateway (Front, Handler): a
-// socket's turns are sent through it again, as they arrived.
+// socket's turns are sent through it again, as they arrived, and so are
+// the steps of a Skydive session (skydive_models.go).
 func socketEntry(next http.Handler) http.Handler {
 	var self http.Handler
 	self = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if wantsSocket(r) && r.Context().Value(socketOriginKey{}) == nil {
+		if (wantsSocket(r) || offersSkydive(r)) && r.Context().Value(socketOriginKey{}) == nil {
 			o := &socketOrigin{ctx: r.Context(), req: r.Clone(r.Context()), via: self}
 			r = r.WithContext(context.WithValue(r.Context(), socketOriginKey{}, o))
 		}
@@ -166,7 +167,8 @@ type responsesSocket struct {
 	path string
 	c    *websocket.Conn
 	ctx  context.Context
-	live context.Context // the socket's, for writes (send)
+	live context.Context    // the socket's, for writes (send)
+	gone context.CancelFunc // ends live and every turn's context
 
 	writeMu sync.Mutex
 	turns   []heldTurn // the newest last
@@ -260,9 +262,14 @@ func (rs *responsesSocket) serve() {
 	ctx, cancel := context.WithCancel(rs.ctx)
 	defer cancel()
 	defer rs.c.CloseNow()
-	rs.live = ctx
+	rs.live, rs.gone = ctx, cancel
 	in := make(chan socketMsg)
 	go func() {
+		defer func() {
+			if panicked("the reading of a Responses socket", recover()) {
+				cancel()
+			}
+		}()
 		for {
 			typ, data, err := rs.c.Read(ctx)
 			if err == nil && typ != websocket.MessageText {
@@ -314,6 +321,11 @@ func (rs *responsesSocket) serve() {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			defer func() {
+				if panicked("a turn on a Responses socket", recover()) {
+					t.cut = true // the socket ends, and no other
+				}
+			}()
 			rs.turn(turnCtx, t, m.data)
 		}()
 		for waiting := true; waiting; {
@@ -354,6 +366,9 @@ func (rs *responsesSocket) serve() {
 		rs.turning = false
 		away := rs.away
 		rs.mu.Unlock()
+		if ctx.Err() != nil {
+			return // the client is gone: a turn it queued is nobody's
+		}
 		if t.cut {
 			// the reply ended before its end: as over HTTP, Codex asks
 			// again, on a new socket, with the conversation whole
@@ -382,13 +397,20 @@ func interruptReply(kind, id string) []byte {
 // write sends frame unless ctx, a turn's, has ended (interrupted, or the
 // client gone). The write itself is under the socket's context: one whose
 // context ends mid-write closes the socket, which an interrupt mustn't.
+// One that fails is the client gone, which the turn's context says from
+// then on, as an HTTP request's does: the socket's reader may tell it only
+// after the turn is judged, as the vendor's cut (#11238).
 func (rs *responsesSocket) write(ctx context.Context, frame []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	rs.writeMu.Lock()
 	defer rs.writeMu.Unlock()
-	return rs.c.Write(rs.live, websocket.MessageText, frame)
+	err := rs.c.Write(rs.live, websocket.MessageText, frame)
+	if err != nil {
+		rs.gone()
+	}
+	return err
 }
 
 // writeError is an error frame as Codex reads one: the HTTP status and
@@ -566,8 +588,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	}
 	out := &socketTurnWriter{rs: rs, ctx: ctx, run: t, h: http.Header{},
 		codex: fromCodex(req.Header) || agentOf(req) == "codex", modelMetadata: req.URL.Path == CodexPath+"/responses"}
-	rs.o.via.ServeHTTP(out, req)
-	out.finish()
+	out.serve(rs.o.via, req)
 	if ctx.Err() != nil {
 		t.mu.Lock()
 		interruptedID := t.interruptedID
@@ -757,6 +778,32 @@ type socketTurnWriter struct {
 
 func (w *socketTurnWriter) Header() http.Header { return w.h }
 
+// errTurnBroke ends a reply that panicked.
+var errTurnBroke = errors.New("magpie broke on this turn")
+
+// serve answers the turn with h. h's panic is this turn's alone, as
+// net/http has it for a request: the client is told, and the socket's
+// next turn is served. A reply that had begun is cut, which ends the
+// socket (serve).
+func (w *socketTurnWriter) serve(h http.Handler, req *http.Request) {
+	defer func() {
+		if !panicked("a turn on a Responses socket", recover()) {
+			return
+		}
+		if w.stream {
+			w.pw.CloseWithError(errTurnBroke)
+			<-w.read
+			return
+		}
+		w.status = http.StatusInternalServerError
+		w.buf.Reset()
+		w.buf.WriteString(`{"error":{"type":"server_error","message":"magpie broke on this turn: its log says where"}}`)
+		w.sendHTTPError()
+	}()
+	h.ServeHTTP(w, req)
+	w.finish()
+}
+
 func (w *socketTurnWriter) WriteHeader(code int) {
 	if w.status != 0 || code < 200 {
 		return
@@ -795,6 +842,11 @@ func (w *socketTurnWriter) startStream() {
 	w.pw, w.read = pw, make(chan struct{})
 	go func() {
 		defer close(w.read)
+		defer func() {
+			if panicked("a reply on a Responses socket", recover()) {
+				pr.CloseWithError(errTurnBroke) // whoever writes the reply isn't left waiting
+			}
+		}()
 		err := readSSE(pr, func(_, data string) error {
 			data = strings.TrimSpace(data)
 			if data == "" || data == "[DONE]" {

@@ -206,9 +206,7 @@ func envFileValue(path, key string) string {
 // savedGoogleProject is the project the user named for the agent's own
 // account, which logins.json keeps beside it.
 func savedGoogleProject(agent, user string) string {
-	loginsMu.Lock()
-	defer loginsMu.Unlock()
-	for _, l := range readLogins() {
+	for _, l := range sharedLogins() {
 		if l.Agent == agent && strings.EqualFold(l.User, user) {
 			return l.Project
 		}
@@ -1733,7 +1731,8 @@ func antigravitySession(r map[string]any) string {
 			}
 			parts, _ := cm["parts"].([]any)
 			for _, p := range parts {
-				if t, ok := p.(map[string]any)["text"].(string); ok && t != "" {
+				pm, _ := p.(map[string]any)
+				if t, ok := pm["text"].(string); ok && t != "" {
 					first = t
 					break
 				}

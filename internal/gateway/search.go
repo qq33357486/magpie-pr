@@ -98,8 +98,9 @@ type CallFor struct {
 	// (VisionMissing), and the Routing view names both.
 	Missing string `json:"missing,omitempty"`
 	// MCP, on a web search or an image's description, is that the agent
-	// called magpie's MCP server (SearchMCPPath, VisionMCPPath) itself, for
-	// no model of magpie's.
+	// called magpie's MCP server (SearchMCPPath, VisionMCPPath) itself, or
+	// its search in Firecrawl's shape (FirecrawlSearchPath), for no model
+	// of magpie's.
 	MCP bool `json:"mcp,omitempty"`
 	// Instead, on a web search, is the searcher asked first that failed
 	// or found nothing (Why, NothingFound): the searcher that did search
@@ -126,7 +127,7 @@ func searchFor(ctx context.Context) *CallFor {
 // can search for it. Never for magpie's own searcher request, which is
 // the provider's search.
 func magpieSearches(ctx context.Context, p provider.Provider) bool {
-	return !searching(ctx) && settings.Shared().SearchAll && canSearchFor(p)
+	return !searching(ctx) && settings.Ref().SearchAll && canSearchFor(p)
 }
 
 // searchesItself says whether the provider searches the web by itself when
@@ -389,7 +390,7 @@ func searchedForIt(ctx context.Context, p provider.Provider, from provider.Proto
 // themselves, with a small model of theirs, as searching needs no more.
 // An explicit "off" leaves only the search APIs.
 func searcher() (provider.Provider, string, bool) {
-	if settings.Shared().Searcher == "off" {
+	if settings.Ref().Searcher == "off" {
 		return provider.Provider{}, "", false
 	}
 	if p, m, why := chosenSearcher(); why == "" && p != nil {
@@ -463,6 +464,11 @@ const manualRelayRank = 6
 // no other provider can search.
 const choreFlagshipRank = 6
 
+// keptSearcherRank is the rank of a searcher kept to some agents
+// (provider.KeptToSome), held or not: the last of those with allowance, as
+// not every agent's searches may be asked of it.
+const keptSearcherRank = choreFlagshipRank + 1
+
 // namedSearcherRank is searchRank as Settings may name it: a Kimi Code
 // plan, by its search service, and a relay said to search on Anthropic's or
 // Responses' API come last, and only by hand.
@@ -507,6 +513,8 @@ func autoSearcherReady() (provider.Provider, string, bool, bool) {
 		}
 		if held != "" && p.ID == held {
 			r = -1
+		} else if p.KeptToSome() {
+			r = keptSearcherRank
 		}
 		if have && bestReady && r >= top {
 			continue
@@ -522,6 +530,9 @@ func autoSearcherReady() (provider.Provider, string, bool, bool) {
 			// to search on it while a key or another searcher has a model
 			// of its own, nor is its hold (#8989)
 			r = choreFlagshipRank
+		}
+		if p.KeptToSome() {
+			r = keptSearcherRank
 		}
 		if m == "" || have && (bestReady && !ready || ready == bestReady && r >= top) {
 			continue
@@ -552,7 +563,7 @@ const (
 // its small model, as when none is named. Nil when none is named or
 // provider search is explicitly off.
 func chosenSearcher() (*provider.Provider, string, string) {
-	return namedSearcher(settings.Shared().Searcher)
+	return namedSearcher(settings.Ref().Searcher)
 }
 
 // namedSearcher is chosenSearcher of v, a searcher as Settings writes it.
@@ -921,14 +932,14 @@ func (s *Server) webSearch(ctx context.Context, query string) (string, []Hit, er
 	if !searchServed() {
 		return "", nil, errSearchOff
 	}
-	if settings.Shared().Searcher == "off" {
+	if settings.Ref().Searcher == "off" {
 		if len(provider.SearchAPIs()) == 0 {
 			return "", nil, errNoSearcher
 		}
 		return s.apiSearch(ctx, query)
 	}
 	var errs []error
-	apiFirst := settings.Shared().SearchFirst == settings.SearchFirstAPI && len(provider.SearchAPIs()) > 0
+	apiFirst := settings.Ref().SearchFirst == settings.SearchFirstAPI && len(provider.SearchAPIs()) > 0
 	if apiFirst {
 		said, hits, err := s.apiSearch(ctx, query)
 		if err == nil {
@@ -1119,9 +1130,10 @@ func (s *Server) searchInTurn(ctx context.Context, query string, tried []searchP
 
 // searchTurn is the order searchInTurn asks searchers in: those with
 // allowance left, a Claude account that would search on a flagship after
-// the others (claudeFlagshipSearcher, #8989), then those out of it.
+// the others (claudeFlagshipSearcher, #8989), then one kept to some agents
+// (keptSearcherRank), then those out of it.
 func searchTurn() []SearcherChoice {
-	var turn, flagship, spent []SearcherChoice
+	var turn, flagship, kept, spent []SearcherChoice
 	for _, c := range Searchers() {
 		if c.ManualOnly || c.Small == "" {
 			continue
@@ -1129,6 +1141,8 @@ func searchTurn() []SearcherChoice {
 		switch {
 		case searcherSpent(c.Provider, turnModel(c)) != nil:
 			spent = append(spent, c)
+		case c.Provider.KeptToSome():
+			kept = append(kept, c)
 		case claudeFlagshipSearcher(c.Provider):
 			// as autoSearcherReady ranks it (choreFlagshipRank, #8989)
 			flagship = append(flagship, c)
@@ -1136,7 +1150,7 @@ func searchTurn() []SearcherChoice {
 			turn = append(turn, c)
 		}
 	}
-	return slices.Concat(turn, flagship, spent)
+	return slices.Concat(turn, flagship, kept, spent)
 }
 
 // errCantServe is a searcher that can't serve a search now: every account
@@ -1316,6 +1330,11 @@ func (s *Server) searchWith(ctx context.Context, p provider.Provider, model, que
 		case failQuota, failCredit, failRate:
 			err = cantServe{err}
 		}
+		// kept to other agents than the one that asks (ownBarred): another
+		// searcher takes the search, as with a plan's own search service
+		if who, _ := ownIdentity(ctx); who.Bars(p.ID) {
+			err = cantServe{err}
+		}
 		return "", nil, err
 	}
 	var text strings.Builder
@@ -1365,6 +1384,9 @@ func (s *Server) searchWith(ctx context.Context, p provider.Provider, model, que
 			return "", nil, fmt.Errorf("%s/%s %w", p.ID, model, errNotSearched)
 		}
 		return "", nil, fmt.Errorf("%s/%s %w", p.ID, model, errFoundNothing)
+	}
+	if report, _ := ctx.Value(searchReportKey{}).(*string); report != nil {
+		*report = said
 	}
 	if len(sources) > 0 && len(sources) <= 20 {
 		said += "\n\nSources:\n" + strings.Join(sources, "\n")
@@ -1438,6 +1460,7 @@ func textCallRound(ask round) round {
 		}}
 		go func() {
 			defer close(out)
+			defer brokeOn(ctx.Done(), "a reply with calls in its text", out)
 			for ev := range in {
 				select {
 				case <-ctx.Done():
@@ -1498,8 +1521,10 @@ func (s *Server) searchReplyWith(w http.ResponseWriter, r *http.Request, from pr
 	events := make(chan Event, 16)
 	go func() {
 		defer close(events)
+		defer brokeOn(ctx.Done(), "a reply that may search", events)
 		s.searchRounds(ctx, &q, tool.Name, fetchT.Name, fetchFn, oneCallARound(p), first, ask, events)
 	}()
+	req.toldTo(r, p)
 	return relay(w, r, from, p.Name, req, events, usage, cancel, nil, func(string, string, bool) {})
 }
 
@@ -1637,12 +1662,19 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 				// said before it
 				advised++
 				results[i], searches[i] = s.adviceRound(ctx, q, res.Parts[:at[i]], c, advised)
+				results[i] = lateMaskedResult(ctx, results[i])
 				continue
 			}
 			if c.Name == fetchName && fetchName != "" && fetchFn != nil {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					defer func() {
+						if panicked("a page's fetch in a reply", recover()) {
+							results[i] = Part{Kind: ToolResult, CallID: c.ID, Text: "web_fetch: " + errBroke.Error(), IsError: true}
+						}
+					}()
+					defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
 					results[i] = Part{Kind: ToolResult, CallID: c.ID}
 					if n > rounds {
 						results[i].Text, results[i].IsError = searchLimitNote, true
@@ -1673,6 +1705,14 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer func() {
+					if panicked("a search in a reply", recover()) {
+						results[i] = Part{Kind: ToolResult, CallID: c.ID, Text: "search failed: " + errBroke.Error(), IsError: true}
+					}
+				}()
+				// a model that searched has the values in what it says put
+				// back, and q's vendor was sent none of them
+				defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
 				results[i] = Part{Kind: ToolResult, CallID: c.ID}
 				if n > rounds {
 					results[i].Text, results[i].IsError = searchLimitNote, true
@@ -1761,6 +1801,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 		go func() {
 			defer close(events)
 			defer res.Body.Close()
+			defer brokeOn(ctx.Done(), "a reply's stream", events)
 			dec := decoderFor(p, actual, q.Tools)
 			send := func(ev Event) error {
 				select {
@@ -1782,6 +1823,10 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 					told = time.Now()
 				}
 			})
+			// ended before events is closed, which it sends on, also where
+			// the decoder panics
+			stopKeep = sync.OnceFunc(stopKeep)
+			defer stopKeep()
 			err := readSSEAlive(rd, func(_, data string) error {
 				mu.Lock()
 				defer mu.Unlock()

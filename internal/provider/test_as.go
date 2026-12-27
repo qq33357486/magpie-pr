@@ -74,7 +74,7 @@ func clientProto(client string, speaks []Protocol) Protocol {
 }
 
 // TestsAs says why p can't be tested as client asks ("" when it can).
-func (p Provider) TestsAs(client string) string {
+func (p *Provider) TestsAs(client string) string {
 	switch client {
 	case "":
 		return ""
@@ -435,9 +435,8 @@ var turnStarted = lazyre.New(`("turn_started_at_unix_ms"\s*:\s*)\d+`)
 func codexConversation(whole bool) *testConversation {
 	shape := clientShape(ClientCodex)
 	if shape == nil {
-		v := codexVersion()
-		shape = http.Header{"Version": {v}}
-		codexClientHeaders(shape, v)
+		shape = http.Header{}
+		shape.Set("Version", codexClientHeaders(shape, codexVersion()))
 	}
 	meta := codexMetadata()
 	install := shape.Get("X-Codex-Installation-Id")
@@ -625,7 +624,7 @@ const errNotSeen = "no Claude Code request has come through magpie yet: run Clau
 // TestClients is the clients p's models can be tested as, each with why
 // it can't be yet ("" when it can): those whose API p has, of a provider
 // reached with a key; Claude Code only of a relay.
-func (p Provider) TestClients() map[string]string {
+func (p *Provider) TestClients() map[string]string {
 	if p.ModelTest() != "" {
 		return nil
 	}

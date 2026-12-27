@@ -352,7 +352,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // where magpie said the agent works, as the plugin read it; its own
         // headers go on too, as a plugin that sends on what it got sends
         // them, for the host to take off
-        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
+        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via", "x-magpie-caller-elsewhere", "x-magpie-caller-api"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
         // $FAKE_QUEUE: that model is queued at the vendor, as Qoder's free
         // models are: waited out (here until magpie gives up) unless magpie
         // said it needn't be, then said at once with the queue's 503
@@ -382,6 +382,16 @@ export const FakePlugin = async ({ client, magpie }) => ({
             body: JSON.stringify({ ...JSON.parse(init.body), model: process.env.FAKE_PIN_OFF }),
           })
         }
+        // $FAKE_PROXY_OF: what magpie.proxy says of each address there
+        // (space-separated; "-" asks with none), whole and redacted
+        if (process.env.FAKE_PROXY_OF) {
+          const of = async (u) => {
+            const at = u === "-" ? undefined : u
+            return [u, await magpie.proxy(at), await magpie.proxy(at, { redact: true })].join(" ")
+          }
+          const said = await Promise.all(process.env.FAKE_PROXY_OF.split(" ").map((u) => of(u).catch((e) => `${u} ${e.message}`)))
+          return new Response(said.join("\n"))
+        }
         // $FAKE_H2: the request goes on node:http2 to that origin, as
         // Cursor's plugin runs its chats
         if (process.env.FAKE_H2) return h2(process.env.FAKE_H2, new URL(url).pathname)
@@ -401,6 +411,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
         if (options?.printOnly === true) u.searchParams.set("printOnly", a.accountId ?? "")
         if (options?.asked === true) u.searchParams.set("asked", a.accountId ?? "")
         if (options?.usageCmdOnly === true) u.searchParams.set("usageCmdOnly", a.accountId ?? "")
+        if (options?.timed === true) u.searchParams.set("timed", a.accountId ?? "")
         const r = await fetch(u)
         // a 401 there: the vendor refused the sign-in
         if (r.status === 401) return { error: "the FakeCo sign-in has expired — sign in again" }
@@ -464,10 +475,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
           { name: "5 hours", used: full ? 100 : 25, resetsAt: born + 3600e3, span: 5 * 3600, models: ["fake-claude"] },
           // 80 of its credits are lost in two days, after it resets (#2265)
           { name: "Week", used: 10, resetsAt: Math.floor(born / 1000) + 86400, span: 7 * 86400, amount: 120, limit: 1200, unit: "credits",
-            runsOutAt: Math.floor(born / 1000) + 2 * 86400, runsOut: 80 },
+            runsOutAt: Math.floor(born / 1000) + 2 * 86400, runsOut: 80,
+            // begun as the vendor says, not a span before its reset
+            startsAt: Math.floor(born / 1000) - 3 * 86400 },
           // a run-out the host can't read is not told; what outlasts the
           // reset is passed on (plugins#1731), and that it was given free
-          { name: "Extra", used: 250, display: "$2.50", aside: true, runsOutAt: "not a date", runsOut: "12", outlasts: 7, free: true },
+          { name: "Extra", used: 250, display: "$2.50", aside: true, startsAt: "not a date", runsOutAt: "not a date", runsOut: "12", outlasts: 7, free: true },
         ],
       }
     },

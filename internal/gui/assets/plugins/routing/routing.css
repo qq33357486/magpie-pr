@@ -101,6 +101,9 @@
 .rt-srcs { position: relative; z-index: 1; min-width: 0; display: grid; gap: 10px; }
 .rt-srcs.many .rt-node { padding: 8px 8px 7px; }
 .rt-src b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--agent); vertical-align: middle; }
+/* one agent on the stage alone: its colour tells it from no other, so
+   it isn't marked (cxzlw on Discord: a lone green dot by its name) */
+.rt-srcs:not(.many) .rt-src b::before { content: none; }
 .rt-srcs.many .rt-node .rt-ic .ic, .rt-srcs.many .rt-node .rt-ic .ic img, .rt-srcs.many .rt-node .rt-ic .ic svg { width: 20px; height: 20px; }
 .rt-node { position: relative; z-index: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; text-align: center; }
 .rt-node .rt-ic .ic, .rt-node .rt-bird { width: 26px; height: 26px; margin-bottom: 3px; }
@@ -172,6 +175,15 @@
 .rt-accts li.rt-sub em { flex: 1 0 100%; min-width: 0; white-space: normal; padding-left: 21px; }
 .rt-accts li.rt-sub:focus { outline: none; }
 .rt-accts li.rt-sub:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+/* a Remote magpie's own routing, hung under its seat (client.js
+   farLines): its group's heading folds, the lines under it are read only.
+   Read after the seat was drawn, they come in rather than appear */
+.rt-accts li.rt-far:not(.rt-farhead) { cursor: default; }
+.rt-accts li.rt-far:not(.rt-farhead) .n { margin-left: auto; white-space: nowrap; }
+.rt-accts li.rt-far b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-accts li.rt-far.in { animation: rtfarin .2s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rtfarin { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes rtfarfade { from { opacity: 0; } }
 .rt-accts li.idle { display: block; color: var(--muted); border-style: dashed; text-align: center; }
 .rt-accts b { font-weight: calc(560 + var(--ui-shift, 0)); color: var(--fg); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 /* a row's and a fold's head: the name and the plan give up their room
@@ -302,7 +314,7 @@
 .rt-accts li.hit { animation: rthit .45s; }
 .rt-accts li.new { animation: rtin .4s ease-out; }
 @keyframes rthit { 20% { translate: -5px; } 40% { translate: 4px; } 60% { translate: -2px; } 80% { translate: 1px; } }
-.rt-accts .tag { position: absolute; right: 10px; top: -10px; padding: 1px 7px; border-radius: 6px; background: var(--red); color: #fff; font: var(--code-style, normal) calc(600 + var(--code-shift, 0)) 10.5px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .25s, transform .25s; pointer-events: none; }
+.rt-accts .tag { position: absolute; right: 10px; top: -10px; padding: 1px 7px; border-radius: 6px; background: var(--confirm-fill); color: var(--confirm-fg); font: var(--code-style, normal) calc(600 + var(--code-shift, 0)) 10.5px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .25s, transform .25s; pointer-events: none; }
 .rt-accts li.tagged .tag { opacity: 1; transform: none; }
 /* a provider's keys for one model, folded into one row (#1319): it opens
    to head them, as a group in the group heads its models */
@@ -387,6 +399,17 @@
 .rt-steps .rt-there { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
 .rt-steps .rt-there[hidden] { display: none; }
 .rt-steps li.there > button.link { font-size: inherit; }
+/* a list of many members in a line: their number, which opens it under the
+   line (memFold) */
+.rt-steps li.folds { cursor: pointer; }
+.rt-memb { display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.rt-memb svg { flex: none; color: var(--muted); transition: transform .16s cubic-bezier(.23, 1, .32, 1); }
+.rt-memb[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (hover: hover) and (pointer: fine) { .rt-steps li.folds:hover > .rt-memb svg { color: var(--fg); } }
+@media (prefers-reduced-motion: reduce) { .rt-memb svg { transition: none; } }
+:root[data-motion="reduce"] .rt-memb svg { transition: none; }
+.rt-mems { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; cursor: auto; }
+.rt-mems[hidden] { display: none; }
 
 /* where a try's time went: one stacked bar, magpie's, the network's and
    the vendor's told apart by a swatch, each part named with its time */
@@ -404,10 +427,11 @@
 .rt-time .vendor { --rt-time: var(--fg-2); }
 .rt-off { padding: 18px 4px; text-align: center; color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
-  .rt-wires path.live, .rt-accts li.new, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-cap.in, .masking .pii { animation: none; }
+  .rt-wires path.live, .rt-accts li.new, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-cap.in { animation: none; }
   .rt-accts li.now .dot::after, .rt-steps li.wait::after { animation: none; }
   .rt-accts li { transition: none; }
   .rt-accts li > .pick { animation-name: rtpick-fade; }
+  .rt-accts li.rt-far.in { animation-name: rtfarfade; }
 }
 /* The narrow and wide layouts below go by a box's own width, as container
    queries would: client.js sets max560 on a box 560px wide or less, min1150
@@ -541,11 +565,6 @@ body.side-nav #view-groups:not(.rt-gfrom) .rt-gback { display: none; }
 /* the settings for every group, a card under the list */
 .rt-gset > :is(.rt-gfound, .rt-gnames, .rt-gdef, .rt-gone) { padding: 12px 14px; }
 .rt-gset > :is(.rt-gnames, .rt-gdef) { border-top: 1px solid var(--line-2); }
-/* an email, hidden: stand-in letters of its shape, softly blurred —
-   coming in out of focus when asked for */
-.pii { filter: blur(2.2px); opacity: .5; user-select: none; }
-.masking .pii { animation: rtpii .35s ease-out backwards; }
-@keyframes rtpii { from { filter: blur(0); opacity: 1; } }
 #view-routing .rt { margin: 0; }
 .rt-more { padding-bottom: 12px; }
 /* Keep the requests and accounts out of the stage's layout work (#9157)
@@ -728,7 +747,8 @@ button.rt-session { cursor: pointer; }
    line, a page of many providers ran on far below the requests (Jiabubu
    on Discord, twice). Beside the requests (min1150) the column holds one.
    A column is wide enough for an account's name, plan and Try now on one
-   line (danzi002 on Discord), two of them still on a phone */
+   line (danzi002 on Discord), two of them still on a phone, where one
+   provider alone takes the whole line (packActs) */
 :where(.rt-more:not(.min1150)) .rt-acts, .rt-cols.solo .rt-acts { columns: min(240px, 40vw); column-gap: 0; }
 :where(.rt-more:not(.min1150)) .rt-acts > *, .rt-cols.solo .rt-acts > * { break-inside: avoid; }
 :where(.rt-more:not(.min1150)) .rt-pgrp.long, .rt-cols.solo .rt-pgrp.long { break-inside: auto; }
@@ -849,9 +869,10 @@ body.panel .rt-found { border-radius: 10px; }
 /* rows too narrow for a bar beside what is used (slim, set by
    client.js): the figures alone */
 .rt-acts:where(.slim) .wq .b { display: none; }
-.rt-act .tally { display: flex; gap: 0 10px; min-width: 0; overflow: var(--line-clip, hidden); white-space: nowrap; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.rt-act .tally > span { flex: none; }
-.rt-act .tally > span:last-child { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+/* in full, on the next line if it must: why requests failed was cut at the
+   column's edge, with no way to read the rest (cxzlw on Discord) */
+.rt-act .tally { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rt-act .tally > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; } /* 限流 stays one word */
 /* with a line of its own, how it fares is on hover; one to fix says it */
 .rt-act.said > .tally { display: none; }
 .rt-act.act .tally .bad { color: var(--red); }
@@ -933,7 +954,7 @@ body.panel .rt-found { border-radius: 10px; }
 .rt-group .nm code.mdl { font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; white-space: nowrap; }
 .rt-group .nm small.auto { font-size: 11px; color: var(--faint); white-space: nowrap; }
 /* the check a group just saved shows by its name (savedMark) */
-.rt-group .nm .rt-gsaved { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; }
+.rt-group .nm .rt-gsaved { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 50%; background: var(--accent); color: var(--accent-fg); }
 /* Save, while the gateway saves: a small spinner, as iOS's */
 .rt-gedit button.primary.busy { opacity: .75; display: inline-flex; align-items: center; gap: 6px; }
 .rt-gedit button.primary.busy::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
@@ -1038,28 +1059,28 @@ body.panel .rt-found { border-radius: 10px; }
 .rt-gfound .rt-skip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
 .rt-gfound .rt-skip .rt-skip-pick { flex: 1 1 200px; max-width: 420px; }
 .rt-gnames .txt, .rt-gdef .txt { flex-basis: 220px; }
-/* the groups magpie found, under the user's own: one line folds them
-   (foundFold), its chevron after its words as every fold's on the page
-   (.adv-fold) */
-.rt-gfoundfold > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 9px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: 18px; color: var(--fg-2); text-align: left; cursor: pointer; transition: color .12s ease; }
-.rt-gfoundfold > button .note { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.rt-gfoundfold > button::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s cubic-bezier(.23, 1, .32, 1), background-color .12s ease;
+/* the user's groups switched off, and the ones magpie found, under the ones
+   on: one line folds each (groupFold), its chevron after its words as every
+   fold's on the page (.adv-fold) */
+.rt-gfold > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 9px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: 18px; color: var(--fg-2); text-align: left; cursor: pointer; transition: color .12s ease; }
+.rt-gfold > button .note { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.rt-gfold > button::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s cubic-bezier(.23, 1, .32, 1), background-color .12s ease;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
-.rt-gfoundfold.open > button::after { transform: rotate(90deg); }
-.rt-gfoundfold > button:disabled { cursor: default; }
-.rt-gfoundfold > button:disabled::after { opacity: .5; }
-.rt-gfoundfold > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (hover: hover) and (pointer: fine) { .rt-gfoundfold > button:not(:disabled):hover { color: var(--fg); } .rt-gfoundfold > button:not(:disabled):hover::after { background: var(--fg-2); } }
-@media (prefers-reduced-motion: reduce) { .rt-gfoundfold > button, .rt-gfoundfold > button::after { transition: none; } }
+.rt-gfold.open > button::after { transform: rotate(90deg); }
+.rt-gfold > button:disabled { cursor: default; }
+.rt-gfold > button:disabled::after { opacity: .5; }
+.rt-gfold > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { .rt-gfold > button:not(:disabled):hover { color: var(--fg); } .rt-gfold > button:not(:disabled):hover::after { background: var(--fg-2); } }
+@media (prefers-reduced-motion: reduce) { .rt-gfold > button, .rt-gfold > button::after { transition: none; } }
 /* the pin by a pinned group's name */
 .rt-group .nm .rt-gpin { display: inline-flex; flex: none; margin-left: -3px; color: var(--muted); }
 /* the hollow pin after the name while Routing has one of the group pinned
-   first (client.js firstMark): in ink, so black in the light theme and
-   light in the dark one, a wallpaper's included; a click unpins */
-.rt-group .nm .rt-gfirst { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin: -2px -5px -2px -4px; padding: 0; border-radius: 5px; color: var(--fg); cursor: pointer; transition: background-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+   first (client.js firstMark): muted gray matching the Show plans button
+   (--ctl-fg) in both light and dark themes (chen on Discord); a click unpins */
+.rt-group .nm .rt-gfirst { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin: -2px -5px -2px -4px; padding: 0; border-radius: 5px; color: var(--ctl-fg); cursor: pointer; transition: background-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
 .rt-group .nm .rt-gfirst:active { transform: scale(.9); }
-@media (hover: hover) and (pointer: fine) { .rt-group .nm .rt-gfirst:hover { background: var(--pill-hover); } }
+@media (hover: hover) and (pointer: fine) { .rt-group .nm .rt-gfirst:hover { color: var(--fg); background: var(--pill-hover); } }
 @media (prefers-reduced-motion: reduce) { .rt-group .nm .rt-gfirst { transition: none; } .rt-group .nm .rt-gfirst:active { transform: none; } }
 .rt-ghidden { display: flex; align-items: center; padding: 4px 12px 4px 8px; }
 .rt-ghidden .rt-gremoved { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); }
@@ -1102,8 +1123,16 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .rt-groups > .rt-gedit + * { border-top-color: transparent; }
 /* the editor's Cancel and Add stay in sight, the bar's ground down to the
    window's edge: the view's own foot padding (.view, body.window and the
-   phone page's in app.css) under it had shown as a gap (Jiabubu on Discord) */
-.rt-gedit > .bar { position: sticky; bottom: calc(-1 * var(--vfoot, 4px)); z-index: 3; background: var(--ged-bg, var(--card)); padding-bottom: calc(10px + var(--safe, 0px)); margin-bottom: calc(-10px - var(--safe, 0px)); }
+   phone page's in app.css) under it had shown as a gap (Jiabubu on Discord).
+   The ground reaches the ring at both sides and at the group's end, as the
+   held heading's does: glass over a picture, it stopped short of the
+   group's edges (chen on Discord). Its line stays the fields' width */
+.rt-gedit > .bar { position: sticky; bottom: calc(-1 * var(--vfoot, 4px)); z-index: 3; padding-bottom: calc(10px + var(--safe, 0px)); margin-bottom: calc(-10px - var(--safe, 0px)); }
+.rt-gedit > .bar::before {
+  content: ""; position: absolute; z-index: -1;
+  top: -1px; bottom: -2.5px; left: calc(1.5px - var(--ged-px)); right: calc(1.5px - var(--ged-px));
+  border-radius: 0 0 9.5px 9.5px; background: var(--ged-bg, var(--card));
+}
 body.window .rt-gedit > .bar { --vfoot: 8px; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { body.web .rt-gedit > .bar { --vfoot: max(12px, env(safe-area-inset-bottom)); --safe: env(safe-area-inset-bottom, 0px); } }
 .rt-gedit > .bar > button.text:not(.danger) { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 13px; }
@@ -1330,6 +1359,28 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 .rt-gedit .fbrow .rt-macct { flex: 0 1 auto; min-width: 0; }
 /* pinned to an account the group's Accounts leave out: never sent */
 .rt-gedit .fbrow .rt-macct.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
+/* a member kept for the rules that no rule names: nothing goes to it */
+.rt-gedit .fbrow .rt-ronly.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
+/* one kept for the rules that a rule names: a small mark, on the corner of
+   its chip in a rule, where it takes no room in the line, and after its
+   name on its own row. What takes the pointer is larger than what is drawn */
+.rt-omark {
+  position: relative; display: grid; place-items: center; flex: none; box-sizing: border-box; width: 16px; height: 16px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer;
+  transition: color .12s, border-color .12s;
+}
+.rt-omark::after { content: ""; position: absolute; inset: -6px; }
+.rt-omark:hover, .rt-omark.open { color: var(--fg); border-color: var(--muted); }
+.rt-gedit .fbrow .n > .rt-omark { align-self: center; overflow: visible; cursor: pointer; }
+.rt-c > .rt-omark { position: absolute; top: -5px; right: -5px; z-index: 1; }
+/* beside the × of a rule's several models, which steps aside for it */
+.rt-c > .rt-omark + .rt-cx { right: 14px; }
+.rt-c > .rt-omark:not(:last-child)::after { left: -1px; }
+@media (hover: none) {
+  .rt-omark::after { inset: -14px -8px; }
+  .rt-c > .rt-omark + .rt-cx { right: 24px; }
+  .rt-c > .rt-omark:not(:last-child)::after { left: -6px; }
+}
 .rt-gedit > .rt-gacc[hidden] { display: none; }
 /* a group bound to gateway keys (Group.Keys): a long key name ellipsizes */
 .rt-gedit > .rt-gkeys[hidden] { display: none; }
@@ -1458,6 +1509,7 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 }
 .rt-cond:hover { color: var(--fg); border-color: var(--muted); }
 .rt-cond.on { border-style: solid; color: var(--fg); background: var(--card-2); }
+.rt-cond.none { border-style: dashed; color: var(--muted); background: transparent; }
 /* a chip in a Settings row too, where .row .ic makes icons 18–22px (duanckham on X) */
 .rt-cond .ic, .row .rt-cond .ic, body.window .row .rt-cond .ic { width: 14px; height: 14px; flex: none; }
 .rt-cond > span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1493,7 +1545,8 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
   /* a phone's page sets its boxes at 16px; a rule's fields keep the line's
      own size (iOS gets maximum-scale=1 from layout.js, so focus doesn't zoom) */
   body.web .rt-cond input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
-  body.web .rt-grow, body.web .rt-grow > textarea { font-size: inherit; }
+  body.web .rt-grow { font-size: inherit; }
+  body.web .rt-grow > textarea { font-size: inherit !important; } /* app.css's line for a textarea is so too */
   body.web .rt-cond.in { padding-top: 11px; padding-bottom: 11px; } /* the first line in the middle of the 44px pill */
   body.web .rt-grow > textarea { min-height: 0; }
 }
@@ -1501,6 +1554,13 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 .rt-cond.tm { cursor: text; }
 .rt-cond.tm input.clock, .editor .rt-cond.tm input.clock[type="text"] { width: 5.5ch; text-align: center; }
 .rt-cond.tm.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
+/* a pause's token limit: a count in the pill, typed; one that isn't is marked */
+.rt-cond.am { cursor: text; }
+.rt-cond.am > span { flex: none; }
+.rt-cond.am > input { min-width: 0; flex: 0 1 auto; text-align: center; }
+/* a phone's line holds the count or the cache reads beside it, not both */
+.rt-c[data-k="after"] { flex-wrap: wrap; }
+.rt-cond.am.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
 /* how a pill compares (aipha2025 on X): a word in the pill that opens the
    app's menu, quiet until it is pointed at */
 .rt-aopw { display: contents; }
@@ -1560,7 +1620,7 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rp-top .grow { flex: 1; }
 .rp-what { display: grid; gap: 3px; min-height: 20px; }
 .rp-req { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0; cursor: pointer; }
-.rp-req b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
+.rp-req b { flex: 0 2 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
 .rp-req.on .rp-n { color: var(--fg); }
 .rp-req i.ag { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--agent); }
 .rp-req .rp-to { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
@@ -1623,7 +1683,7 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .ps-dot.wait { animation: ps-wait 1.2s ease-in-out infinite; }
 .ps-dot.gone { opacity: 0; }
 @keyframes ps-wait { 50% { opacity: .45; } }
-.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 6px; }
+.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pr-head { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 2px 0 4px; font-size: 12px; color: var(--muted); }
 .pr-head .rt-livedot { margin-left: 0; flex: none; }
 .pr-today { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1640,15 +1700,15 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .pr-pick .sess-pick { flex: 0 1 auto; min-width: 0; max-width: 62%; }
 .pr-none { margin: 0; padding: 12px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); font-size: 12px; line-height: 1.55; color: var(--muted); }
 .pr-none b { display: block; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
-.pr-list { display: flex; flex-direction: column; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
-.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
+.pr-list { display: flex; flex-direction: column; min-width: 0; overflow: hidden; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
+.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; min-width: 0; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
 .pr-req:hover { background: var(--card-2); }
-.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .pr-a .ic, .pr-a .ic img, .pr-a .ic svg { width: 14px; height: 14px; flex: none; }
-.pr-who { flex: none; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
-.pr-a .m { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
+.pr-who { flex: 0 3 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.pr-a .m { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
 .pr-a .kind { flex: 0 100 auto; min-width: 3.2em; max-width: 8em; overflow: var(--line-clip, hidden); text-overflow: ellipsis; font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: 5px; color: var(--muted); background: var(--card-2); border: 1px solid var(--line); white-space: nowrap; }
-.pr-req .at { justify-self: end; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
+.pr-req .at { justify-self: end; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
 .pr-to { padding-left: 20px; gap: 5px; color: var(--fg-2); }
 .pr-to > i { flex: none; width: 14px; margin-left: -20px; margin-right: 1px; text-align: center; font-style: normal; font-size: 11px; color: var(--faint); }
 .pr-req.moved .pr-to > i { color: var(--accent); }
@@ -1682,8 +1742,8 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rt-gimport-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-gimport .acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .rt-gimport-done { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
-.rt-gimport-missing, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
-.rt-gimport-missing { color: var(--danger, #d66); }
+.rt-gimport-missing, .rt-gimport-empty, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.rt-gimport-empty { color: var(--danger, #d66); }
 /* smart create (smartBox): words in, a draft played, then Allow and create */
 .rt-gsmart { gap: 10px; position: relative; }
 .rt-gsmart-text { font-family: inherit; font-size: 13px; min-height: 64px; transition: opacity .2s ease; }
@@ -1753,6 +1813,8 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gplan-list li .dot.pinned { border-color: transparent; background: none; }
 .rt-gplan-list .dot.pinned > svg { width: 12px; height: 12px; }
 .rt-gplan-list .bar + em { margin-left: 0; }
+/* images, speech and the like: a long name is cut before what its row says */
+.rt-gplan-list.media em { flex: none; max-width: 75%; }
 .rt-gplan > .hint { margin-top: 6px; }
 @media (max-width: 520px) {
   .rt-gplan-list .bar { display: none; }
@@ -1788,8 +1850,11 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gsmart .acts .grow { flex: 1; }
 /* the model it was drafted with, a click picks another (draftBy) */
 .rt-gsmart-by { display: inline-flex; align-items: center; gap: 4px; min-width: 0; margin-left: -7px; font-size: 12px; color: var(--muted); }
-.rt-gsmart-by span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gsmart-by svg { flex: none; }
+.rt-gsmart-by span, .rt-gsmart-effort span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gsmart-by svg, .rt-gsmart-effort svg { flex: none; }
+/* how hard the drafting model thinks, beside it (draftEffortBy): the
+   model gives way first */
+.rt-gsmart-effort { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; color: var(--muted); }
 .rt-gsmart-missing { color: var(--red); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 /* what the draft under way is doing, and for how long */
 .rt-gsmart-busy { display: inline-flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -1814,6 +1879,9 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gimp-m .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
 .rt-gimp-m.out .dot { background: var(--faint); }
 .rt-gimp-m .from { flex-shrink: 4; min-width: 0; max-width: 45%; color: var(--muted); font-family: var(--code-font, var(--code)); font-size: 11.5px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.rt-gimp-list .rt-ghist-row:first-child { border-top: 0; }
+.rt-gimp-list .rt-ghist-row .minus { color: var(--muted); text-decoration-color: currentColor; }
+.rt-gimp-list .rt-ghist-row .plus { color: var(--fg); }
 .rt-gimp-m .to-arrow { color: var(--muted); flex: none; }
 .rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
 .rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
@@ -1920,10 +1988,14 @@ body.linux #view-gallery .rt-gal-head::before { -webkit-backdrop-filter: none; b
 .rt-gal-how .rt-gimp-cls { flex-wrap: wrap; row-gap: 2px; min-height: 0; font-size: inherit; }
 .rt-gal-how .rt-gimp-pick { font-size: inherit; }
 .rt-gal-sub { margin-top: 4px; font-size: 11px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rt-gal-models > .rt-gal-sub { margin-top: 12px; }
 .rt-gal-models .rt-gimp-m.wait .dot { background: var(--line); }
 .rt-gal-models .rt-gimp-m .from { max-width: 50%; }
+/* one that is here has nothing after it: the whole row is its name's */
+.rt-gal-models .rt-gimp-m .from:last-child { max-width: none; }
 .rt-gal-models .rt-gimp-m .to { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 button.rt-gal-sub { display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; transition: color .15s ease; }
+button.rt-gimp-count { font-size: 12px; font-weight: inherit; letter-spacing: 0; text-transform: none; }
 button.rt-gal-sub svg { transition: transform .2s cubic-bezier(.23, 1, .32, 1); }
 button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (hover: hover) and (pointer: fine) { button.rt-gal-sub:hover { color: var(--fg); } }
@@ -1936,11 +2008,15 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-gf.narrow .rt-gf-rows { grid-column: 1 / -1; padding-left: 24px; }
 .rt-gf-ag { width: 26px; height: 26px; margin-bottom: 3px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .rt-gf .rt-hub i { max-width: 100%; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gf .rt-node small { min-height: 15px; }
+/* a block, so a long one ends in … rather than losing both its ends */
+.rt-gf .rt-node small { display: block; min-height: 15px; }
 /* the agent here is anyone's: its mark says it, not the Routing page's colour dot,
    which would push its name off the node's centre */
 .rt-gf .rt-src b::before { content: none; }
 .rt-gf-rows { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* its dashes move 15 times a second, as the page's own do (slowTick): each
+   step is a frame of the whole window */
+.rt-gf .rt-wires path.live { animation-timing-function: steps(11); }
 .rt-gf-rows li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
 .rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; }
 .rt-gf-rows .no { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
@@ -2001,7 +2077,17 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-group .mem.rt-gupdate > .acts { flex: none; min-width: 0; display: flex; gap: 4px; }
 .rt-gupdate .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
 .rt-gupdate button { padding: 0 4px; font-size: 12px; white-space: nowrap; flex: none; }
-/* Share…: its link, and what goes out */
+/* Share…: its link, and what goes out; over its buttons, that another
+   computer shared a newer version */
+.rt-gshare-newer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 10px; font-size: 12px; }
+.rt-gshare-newer[hidden] { display: none; }
+.rt-gshare-newer > span:first-child { flex: 0 1 auto; min-width: min(12em, 100%); }
+.rt-gshare-newer > .acts { flex: none; display: flex; gap: 4px; }
+.rt-gshare-newer .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+.rt-gshare-newer button { padding: 0 4px; font-size: 12px; white-space: nowrap; }
+/* one under the other: beside the text over it the JSON was cut off */
+.rt-gshare details.advanced .inner > * { grid-column: 1 / -1; }
+.rt-gshare-copies { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .rt-gshare-link { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rt-gshare-link code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .rt-gshare-json { max-height: 220px; margin: 6px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: 11px; line-height: 1.4; white-space: pre; }
@@ -2026,8 +2112,11 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-acts-foot button.text:hover { color: var(--fg); }
 .rt-acts-foot button.text[hidden] { display: none; }
 /* the share sheet's words: the window's own font, across the field */
-.rt-gshare input:not([type]), .rt-gshare textarea { width: 100%; box-sizing: border-box; }
-.rt-gshare textarea { font: inherit; resize: vertical; }
+.rt-gshare textarea { width: 100%; box-sizing: border-box; padding: 5px 9px; font: inherit; font-size: 12.5px; resize: vertical; }
+/* its name stands level with its first line, as beside a one-line field: a
+   text box gives its last line to line up with */
+.rt-gshare label:has(+ div > textarea) { align-self: start; padding-top: 6px; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { body.web .rt-gshare label:has(+ div > textarea) { padding-top: 0; } }
 
 /* ---- what the routing groups saved (saved.js) -------------------------- */
 /* one quiet figure in large type, green only where it says less: at the
@@ -2059,7 +2148,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
    language (the side foot's padding holds what is past the card) */
 .sv-sidebox > .icon.sv-x { top: -7px; right: -8px; width: 18px; height: 18px; border-radius: 50%; color: var(--muted); background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .08); }
 .sv-sidebox > .icon.sv-x svg { width: 10px; height: 10px; }
-.sv-stripbox > .icon.sv-x { top: 7px; right: 16px; }
+.sv-stripbox > .icon.sv-x { top: 7px; right: 4px; }
 .sv-stripbox > .sv-strip > svg { transition: opacity .15s ease; }
 /* with a mouse, there while the pointer is over the card or focus is in
    it; on a touch screen, always */
@@ -2085,11 +2174,8 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sv-side .sv-k { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 /* folded: one row, the sum and the percent */
 .sv-side.folded { padding-top: 5px; padding-bottom: 5px; }
-.sv-head .sv-v { flex: none; white-space: nowrap; font-size: 14px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-head .sv-v { flex: 0 1 auto; min-width: 0; white-space: nowrap; font-size: 14px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
 .sv-head .sv-pct { flex: none; font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; }
-/* a narrow sidebar: the percent's words give way, so the chevron stays
-   inside the card */
-.sv-side .sv-head .sv-pct { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .sv-side > .sv-v { font-size: 22px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
 .sv-side .sv-sub { white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
 .sv-spark { display: block; width: 100%; height: 20px; margin-top: 6px; overflow: visible; }
@@ -2097,11 +2183,11 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sv-spark .sv-line { fill: none; stroke: var(--green); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 
 /* the tray panel: one line over the tab's list */
-.sv-strip { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); height: 36px; margin: 0 12px 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
+.sv-strip { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 0 0 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
 @media (hover: hover) and (pointer: fine) { .sv-strip:hover { background: var(--pill); } }
 .sv-strip .sv-k { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; font-size: 12px; color: var(--fg-2); }
-.sv-strip .sv-v { font-size: 15px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
-.sv-strip .sv-pct { font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+.sv-strip .sv-v { flex: 0 1 auto; min-width: 0; font-size: 15px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-strip .sv-pct { flex: none; font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
 .sv-strip > svg { flex: none; color: var(--faint); }
 
 /* the Routing groups page: the figure, its days, and each group's */
@@ -2133,10 +2219,12 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 }
 /* folded, the card is its top row: the sum and the percent beside the label */
 .sv-hero.folded { padding-top: 9px; padding-bottom: 9px; }
-/* on a phone too: the label gives way first, the sum is said whole */
+/* a row too narrow for all it says: the label gives way first, then the
+   percent's words, then the sum's type shrinks (saved.js: fitRow) */
+:is(.sv-strip, .sv-hero.folded) .sv-k { flex-shrink: 9999; }
 .rt-gpage .sv-hero.folded .sv-top { gap: 10px; flex-wrap: nowrap; }
 .sv-hero.folded .sv-k { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
-.sv-top .sv-v { flex: none; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
+.sv-top .sv-v { flex: 0 1 auto; min-width: 0; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
 .sv-top .sv-pct { flex: none; font-size: 11.5px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
 .sv-top .sv-none { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; padding: 0; }
 .sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); white-space: nowrap; min-width: 0; }

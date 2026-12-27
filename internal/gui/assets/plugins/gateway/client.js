@@ -13,7 +13,7 @@ const gwParams = new URLSearchParams(location.search);
 let flavor = gwParams.get("flavor") || localStorage.getItem("magpie.flavor") || "openai"; // which API the snippets speak
 let lang = gwParams.get("lang") || localStorage.getItem("magpie.lang") || "shell";        // which snippet
 let snipOS = localStorage.getItem("magpie.snipOS") || "";                               // the shell the Shell and curl snippets are for (#1514)
-let exampleModel = localStorage.getItem("magpie.model") || "";  // the model in the snippets
+let exampleModel = localStorage.getItem("magpie.model") || "";  // the model picked for the snippets, "" none
 let decideModel = localStorage.getItem("magpie.decideModel") || ""; // the System One snippets' decision model
 // Connect folded away under its heading: folded until it is opened, as it
 // is set up once and seldom read again (the owner)
@@ -75,6 +75,7 @@ function renderGatewayLoading() {
 }
 
 function renderGatewayView() {
+  if (gatewayHeld(renderGatewayView)) return;
   const page = $("#view-gateway");
   page.classList.remove("loading");
   page.removeAttribute("aria-busy");
@@ -118,7 +119,7 @@ function renderGatewayOwn() {
   $("#gwOwnHead").hidden = !f;
   if (!f) {
     box.replaceChildren();
-    if (!prefs) loadSettings().then(() => view === "gateway" && providers && box.isConnected && renderGatewayView(), () => {});
+    if (!prefs) loadPrefs().then(() => view === "gateway" && providers && box.isConnected && renderGatewayView(), () => {});
     return;
   }
   const rows = f.schema ? magpie.ui.form(f.schema, f.config, async (change) => {
@@ -128,11 +129,10 @@ function renderGatewayOwn() {
     } catch (err) { status(t(err.message), "err"); }
     renderGatewayOwn();
   }) : [];
-  const r = el("div", "row pref"), who = el("div", "who"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
-  who.append(el("div", "name", t("Port, allowed addresses and model ids")));
+  const r = el("div", "row pref"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
   go.type = "button";
   go.onclick = (e) => openSettingsAt(e, "network", "#portList .row");
-  r.append(who, go);
+  r.append(go);
   box.replaceChildren(...rows, r);
 }
 
@@ -279,6 +279,19 @@ function gatewaySkewLine(list) {
   box.replaceChildren(card);
 }
 
+// openChatPage opens the gateway's chat page in the browser of whoever
+// looks at this page. On a page another computer opened (remotePage: the
+// app's Browser access, magpie web, the Docker image), 127.0.0.1 is that
+// computer's own, which has no magpie (GeorgeGogoC on X). Shared, the page
+// opens at the address this one was opened at (gwShown: pageAt), whose
+// port hands the chat page to the gateway, which asks a gateway key there.
+// Not shared, no address of magpie's answers that computer's browser, so
+// nothing opens and the line says to share it, on the switch below.
+function openChatPage(g) {
+  if (remotePage && !g.lan) return status(t("Another computer opens the chat page only while magpie is shared: choose Local network below"), "err");
+  return api("open", { url: gwShown(g) + "/deepseek-chat/" }).catch(statusErr);
+}
+
 // The status card: the gateway's mark, its state and what it does, and the
 // button that fixes what stands in its way.
 const GW_GLYPH = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/></g><circle class="led" cx="6.2" cy="6.5" r="1.1"/><circle class="led" cx="6.2" cy="13.5" r="1.1"/></svg>';
@@ -322,8 +335,7 @@ function renderGateway() {
   const fix = gatewayFixButton(g, older);
   if (g.running && !older && !g.paused) {
     const chat = el("button", "text action gw-chat", t("Chat page"));
-    const url = gwShown(g) + "/deepseek-chat/";
-    chat.onclick = () => api("open", { url }).catch(statusErr);
+    chat.onclick = () => openChatPage(g);
     // the two together, so a narrow card wraps them as one
     const acts = el("span", "gw-acts");
     acts.append(chat);
@@ -336,6 +348,10 @@ function renderGateway() {
 // owner): the same setting as Settings › Network and sharing, and every
 // address the gateway answers on, each to copy.
 let gatewayLanBusy = false;
+// GW_URLS_SHOWN: how many local network addresses the list shows before
+// Show all; gatewayUrlsAll: it was opened, for the page's next draws
+const GW_URLS_SHOWN = 3;
+let gatewayUrlsAll = false;
 function renderGatewayLan() {
   const g = providers.gateway;
   const box = $("#gatewayLan");
@@ -358,6 +374,12 @@ function renderGatewayLan() {
   choice.setAttribute("role", "group");
   choice.setAttribute("aria-label", t("Share on local network"));
   head.append(el("div", "name grow", t("Share on local network")), choice);
+  // on by MAGPIE_ADDR, not by this switch: held, as Settings holds it
+  // and says why, which a finger can't hover for: a tap says it at the foot
+  if (prefs?.onNetwork && !prefs.lan) {
+    head.title = lanHeld(prefs, choice);
+    head.onpointerup = (e) => { if (e.pointerType === "touch") status(head.title); };
+  }
   box.append(head);
   const list = el("div", "gw-urls");
   const line = (label, url) => {
@@ -380,8 +402,22 @@ function renderGatewayLan() {
     // ISP's static one); a name said once for the lines it heads
     const said = [addrWho(g, shown, others)], rest = urls.filter((u) => u !== shown);
     const order = [t("Local network"), t("Public address"), t("LazyCat client"), t("Other containers on this host"), t("On the internet")];
-    rest.map((u) => [addrWho(g, u, others), u]).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
-      .forEach(([who, u]) => { line(said.at(-1) === who ? "" : who, u); said.push(who); });
+    const lines = rest.map((u) => [addrWho(g, u, others), u]).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+    // a computer on many networks (a VPN's, a VM's) lists many local
+    // ones: past the first few they fold under Show all (rgb_cn on X: 25
+    // and the page couldn't fold them). Only those fold: one of any other
+    // kind, an internet address above all, is always in sight.
+    const near = lines.filter(([who]) => who === t("Local network")).length, fold = near > GW_URLS_SHOWN + 1;
+    lines.forEach(([who, u], i) => {
+      if (!fold || gatewayUrlsAll || who !== t("Local network") || i < GW_URLS_SHOWN) { line(said.at(-1) === who ? "" : who, u); said.push(who); }
+      if (fold && i === near - 1) {
+        const more = el("button", "text gw-urls-more", gatewayUrlsAll ? t("Show fewer") : t("Show all {n}", { n: near }));
+        more.type = "button";
+        more.setAttribute("aria-expanded", String(gatewayUrlsAll));
+        more.onclick = () => { gatewayUrlsAll = !gatewayUrlsAll; renderGatewayLan(); $("#gatewayLan .gw-urls-more")?.focus(); };
+        list.append(more);
+      }
+    });
     if (!urls.length) list.append(el("div", "gw-url-none", t("This computer has no local network address right now")));
     if (sub) list.append(el("div", "gw-url-none", sub));
   }
@@ -532,9 +568,12 @@ const langs4 = () => [["shell", snipWin() ? "PowerShell" : "Shell"], ["curl", "c
 // id brackets ([1m]) that zsh would glob; a comma would make PowerShell
 // pass a list.
 const plainWord = /^[\w%+=:./-]+$/;
-const shQuote = (s) => (plainWord.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+// in '…' fish takes \' for a quote and \\ for one \, where sh doesn't: such a \
+// goes outside the quotes, as every ' does
+const shIn = (s) => s.replace(/'|\\(?=['\\]|$)/g, "'\\$&'");
+const shQuote = (s) => (plainWord.test(s) ? s : `'${shIn(s)}'`);
 // in "…" for a header's spaces, unless it holds what bash expands there
-const shHeader = (s) => (/[$`"\\!]/.test(s) ? `'${s.replaceAll("'", `'\\''`)}'` : `"${s}"`);
+const shHeader = (s) => (/[$`"\\!]/.test(s) ? `'${shIn(s)}'` : `"${s}"`);
 const psQuote = (s) => (plainWord.test(s) ? s : `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`);
 // "…" as the C runtime splits a command line: \" for a quote, and the
 // backslashes before one doubled
@@ -552,7 +591,7 @@ function curlSnippet({ url, headers, body }) {
   // the shell has is still put in there; a key would have to hold both.)
   if (snipWin() && headers.some((h) => h.includes('"'))) return `@'\n${body}\n'@ | curl.exe --%${g} ${winArg(url)} ${headers.map((h) => `-H ${winArg(h)}`).join(" ")} --data-binary "@-"`;
   if (snipWin()) return `@'\n${body}\n'@ | curl.exe${g} ${psQuote(url)} \`\n${headers.map((h) => `  -H ${psHeader(h)} \``).join("\n")}\n  --data-binary "@-"`;
-  return `curl${g} ${shQuote(url)} \\\n${headers.map((h) => `  -H ${shHeader(h)} \\`).join("\n")}\n  -d '${body.replaceAll("'", `'\\''`).replaceAll("\n", "\n      ")}'`;
+  return `curl${g} ${shQuote(url)} \\\n${headers.map((h) => `  -H ${shHeader(h)} \\`).join("\n")}\n  -d '${shIn(body).replaceAll("\n", "\n      ")}'`;
 }
 
 function envSnippet(vars) {
@@ -566,7 +605,7 @@ function gatewayModels() {
   // every model off the list
   const out = (providers.gateway.groups || []).filter((g) => g && typeof g.id === "string").map((g) => ({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true,
     provider: { name: [t("routing group"), (g.providers || []).join(", ")].filter(Boolean).join(" · ") },
-    efforts: g.efforts || [], images: !!g.images, inputs: g.inputs || [], context: g.context, follows: g.follows, output: g.output, members: g.members || [] }));
+    efforts: g.efforts || [], shared: g.shared || [], named: !!g.named, images: !!g.images, inputs: g.inputs || [], context: g.context, follows: g.follows, output: g.output, members: g.members || [] }));
   // then the groups of decision models, which only System One asks: no
   // agent is offered one, but the gateway serves it (KaCli on Discord)
   for (const g of providers.gateway.decisionGroups || []) if (g && typeof g.id === "string") out.push({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true, decides: true,
@@ -581,12 +620,13 @@ function gatewayModels() {
   // no reasoning field (reasonless) offers none
   const offered = (m) => m.reasonless ? [] : m.kept?.length || m.given ? m.kept || [] : m.efforts || [];
   // a provider kept only for routing groups (p.unlisted) and a model kept
-  // out of standalone lists by a group listing alone (p.keptBy) aren't
+  // out of standalone lists by a group listing alone (p.keptBy) or left by
+  // its provider to the groups it is in (p.leftTo) aren't
   // listed standalone by /v1/models either (akic404 on Discord)
   for (const p of providers.providers) {
     if (p.off || p.unlisted) continue;
-    const keptBy = p.keptBy || {};
-    for (const m of p.models) if (m.on && !keptBy[m.id]?.length) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
+    const keptBy = p.keptBy || {}, leftTo = p.leftTo || {};
+    for (const m of p.models) if (m.on && !keptBy[m.id]?.length && !leftTo[m.id]) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
   }
   return out;
 }
@@ -605,6 +645,49 @@ function connectDeciders() {
   return out;
 }
 
+// A small highlighter for the four snippet dialects: strings, comments,
+// keywords, numbers, calls, and the env vars and flags shells care about.
+const KEYWORDS = {
+  python: /^(from|import|def|return|await|async|for|in|if|else|None|True|False)$/,
+  node: /^(import|from|const|let|await|async|new|return|function|export|default)$/,
+  shell: /^(export|curl)$/,
+  curl: /^(curl|curl\.exe)$/,
+};
+function highlight(code, lang) {
+  const re = lang === "node"
+    ? /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\/\/.*)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)|(\s+|.)/g
+    : /("(?:[^"\\]|\\.)*"|'[^']*')|(#.*)|(\b\d+(?:\.\d+)?\b(?=[,\s\]}]))|(-{1,2}[A-Za-z][\w-]*)|([A-Z][A-Z0-9_]+)(?==)|([A-Za-z_][\w.]*)(?=\s*\()|([A-Za-z_][\w.]*)|(\\\n|`\n)|(\s+|.)/g;
+  const out = document.createDocumentFragment();
+  const kw = KEYWORDS[lang] || KEYWORDS.shell;
+  let m;
+  while ((m = re.exec(code))) {
+    // an unquoted value after "=" is a string too; found here, as a
+    // lookbehind in the pattern is a syntax error before Safari 16.4 (#220)
+    if (lang !== "node" && !m[1] && code[m.index - 1] === "=") {
+      const v = /\S+/y;
+      v.lastIndex = m.index;
+      const s = v.exec(code);
+      if (s) {
+        out.append(el("span", "tk-s", s[0]));
+        re.lastIndex = m.index + s[0].length;
+        continue;
+      }
+    }
+    let cls = "";
+    if (lang === "node") {
+      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n";
+      else if (m[4]) cls = kw.test(m[4]) ? "k" : "f"; else if (m[5] && kw.test(m[5])) cls = "k";
+    } else {
+      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n"; else if (m[4]) cls = "o";
+      else if (m[5]) cls = "v"; else if (m[6]) cls = kw.test(m[6]) ? "k" : "f"; else if (m[7] && kw.test(m[7])) cls = "k";
+      else if (m[9]) cls = "o";
+    }
+    if (cls) out.append(el("span", "tk-" + cls, m[0]));
+    else out.append(m[0]);
+  }
+  return out;
+}
+
 // Connect is set up once and seldom looked at again, so it folds away under
 // its heading, the base URL and key left beside it; the fold is remembered
 // (connectFolded, with the tab's other choices at the top).
@@ -616,14 +699,10 @@ function renderConnect() {
   const f = FLAVORS[flavor] || FLAVORS.openai;
   // System One's snippets take a decision model, the others any other
   const models = f.decide ? connectDeciders() : gatewayModels().filter((m) => !decideEntry(m));
-  let model;
-  if (f.decide) {
-    if (!models.some((m) => m.id === decideModel)) decideModel = models[0]?.id || "";
-    model = decideModel || "provider/jev-latest";
-  } else {
-    if (!models.some((m) => m.id === exampleModel)) exampleModel = models[0]?.id || "";
-    model = exampleModel || "provider/model";
-  }
+  // none picked, or the pick isn't served now: the first stands in here,
+  // and isn't taken for a pick, which lit its row below (chen on Discord)
+  const picked = f.decide ? decideModel : exampleModel;
+  const model = models.some((m) => m.id === picked) ? picked : models[0]?.id || (f.decide ? "provider/jev-latest" : "provider/model");
   // no SDK speaks System One, so it has no shell variables to set
   const langs = f.baseEnv ? langs4() : langs4().filter(([id]) => id !== "shell");
   const snipLang = langs.some(([id]) => id === lang) ? lang : "curl";
@@ -668,7 +747,8 @@ function renderConnect() {
   }
   else note.textContent = t(remote ? "Local network · an enabled gateway key is required" : g.lan && gatewayKeys?.length ? "Use a gateway key to track usage" : "Loopback only · the key can be anything");
 
-  box.append(...field("API", segs(Object.entries(FLAVORS).map(([k, v]) => [k, v.name]), flavor, (id) => { flavor = id; localStorage.setItem("magpie.flavor", id); renderConnect(); }), t(f.note)));
+  // System One has a pick of its own, so the list below lights another row
+  box.append(...field("API", segs(Object.entries(FLAVORS).map(([k, v]) => [k, v.name]), flavor, (id) => { flavor = id; localStorage.setItem("magpie.flavor", id); renderConnect(); renderGatewayModels(); }), t(f.note)));
 
   const b = el("div", "val");
   if (urls.length > 1) b.append(connectPick("connectAddress", "Address", base,
@@ -782,8 +862,10 @@ try { modelsFolded = localStorage.getItem("magpie.gwModelsFolded") === "1"; } ca
 // provider editor's order and words, each with the route the gateway serves
 // it on (SeraphHsing and tmr11235 on X: an embedding model's route was only
 // in a tooltip in its provider's editor). A kind of more than six starts
-// folded; a fold the user set is kept.
-const MEDIA_KINDS = [["image", "Image models"], ["video", "Video models"], ["embedding", "Embedding models"], ["rerank", "Rerank models"], ["transcription", "Speech to text"], ["speech", "Text to speech"]];
+// folded; a fold the user set is kept. An OpenAI key's Decisions models are
+// one (new_niu_ma on X: gpt-6-luna, ticked as one, was found nowhere here);
+// one that chats too is among the chat models as well.
+const MEDIA_KINDS = [["image", "Image models"], ["video", "Video models"], ["embedding", "Embedding models"], ["rerank", "Rerank models"], ["transcription", "Speech to text"], ["speech", "Text to speech"], ["decision", "Decisions models"]];
 let kindsFolded = {};
 try { kindsFolded = JSON.parse(localStorage.getItem("magpie.gwKindsFolded") || "{}") || {}; } catch {}
 let modelKind = "";
@@ -792,6 +874,10 @@ function gatewayMedia() {
   const byId = new Map(providers.providers.map((p) => [p.id, p]));
   return (providers.gateway?.media || []).map((m) => ({ ...m, provider: byId.get(m.provider) || { id: m.provider, name: m.provider } }));
 }
+
+// how many models the lists hold: one in two of them (gpt-6-luna, a chat
+// and a Decisions model) is one model
+const distinct = (...lists) => new Set(lists.flat().map((m) => m.id)).size;
 
 const mediaMatch = (m, words) => {
   const hay = `${m.id} ${m.name || ""} ${m.provider.name} ${t(MEDIA_KINDS.find(([k]) => k === m.kind)?.[1] || "")}`.toLowerCase();
@@ -849,7 +935,7 @@ function renderGatewayModels() {
   const fold = $("#foldModels");
   fold.setAttribute("aria-expanded", String(!modelsFolded));
   fold.title = t(modelsFolded ? "Show the models" : "Fold the models away");
-  $("#modelsCount").textContent = all.length ? String(all.length) : "";
+  $("#modelsCount").textContent = String(distinct(all, media) || "");
   const foldedAll = modelsFolded && all.length + media.length > 0;
   list.hidden = foldedAll;
   // the search sits in the section head, beside Copy all ids; typing
@@ -886,7 +972,7 @@ function renderGatewayModels() {
       const prevScroll = bar.firstElementChild?.scrollLeft || 0;
       const focused = bar.contains(document.activeElement) ? document.activeElement.dataset?.seg : null;
       const items = [["", t("All")], ...kinds.map(([k, label]) => [k, t(label)])];
-      const counts = new Map([["", chatMatched.length + mediaMatched.length], ["chat", chatMatched.length]]);
+      const counts = new Map([["", distinct(chatMatched, mediaMatched)], ["chat", chatMatched.length]]);
       for (const m of mediaMatched) counts.set(m.kind, (counts.get(m.kind) || 0) + 1);
       const pick = segs(items, modelKind, (k) => { modelKind = k; renderGatewayModels(); });
       pick.setAttribute("role", "group");
@@ -901,7 +987,7 @@ function renderGatewayModels() {
   const models = !modelKind || modelKind === "chat" ? chatMatched : [];
   // every id the page shows, the kinds' too, folded or not
   const mediaShown = modelKind === "chat" ? [] : modelKind ? mediaMatched.filter((m) => m.kind === modelKind) : mediaMatched;
-  const ids = [...models.map((m) => m.id), ...MEDIA_KINDS.flatMap(([k]) => mediaShown.filter((m) => m.kind === k).map((m) => m.id))];
+  const ids = [...new Set([...models, ...MEDIA_KINDS.flatMap(([k]) => mediaShown.filter((m) => m.kind === k))].map((m) => m.id))];
   $("#copyModels").hidden = !ids.length || foldedAll;
   $("#copyModels").onclick = () => copy(ids.join("\n"), t("Model ids"));
   // a provider's models are turned off for agents, or on, several at once:
@@ -980,6 +1066,19 @@ function loadCallBodies(c, id) {
 // one agent to one model can come in the same instant
 const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 
+// paceOffAt is what a row shows to turn Keep pace off when it has no meter:
+// its reading failed, or it is a key and Usage is switched off. Then its
+// usage cap's menu does it (accountCapMenu), "" when the meter is there.
+function paceOffAt(h) {
+  const key = h.kind !== "account", own = (v) => String(v || "").trim().toLowerCase();
+  const failed = (q) => !q.from && q.error && (q.provider === h.provider || q.provider === h.agent)
+    && (q.key ? h.id === h.provider + "#" + q.key : !q.user || own(q.user) === own(h.user || h.who));
+  if (!(key && featuresOff.has("usage") || Array.isArray(quotas) && quotas.some(failed))) return "";
+  const p = provById(h.provider), at = String(h.id || "").lastIndexOf("#");
+  const cap = accountCapOf(p, !key ? h.user || h.who : at >= 0 ? h.id.slice(at + 1) : p?.keyList?.[0]?.id);
+  return cap ? t("Cap {n}%", { n: capNum(cap) }) : t("Caps by window");
+}
+
 // capHeldSaid (the Routing page's too): why magpie's own 429 held one
 // account at the cap the user set (a route's or call's capHeld, the gateway's capHeldOne), in the
 // reader's words: short for a request's row, which window, its use and the
@@ -987,17 +1086,22 @@ const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 // with who,
 // that credits or extra usage it is set to spend come only past 100% so
 // the cap holds it before them, and where that cap is changed (zwm_vincent
-// on X: "every account at its usage cap" at 98% of a 99% cap said none)
+// on X: "every account at its usage cap" at 98% of a 99% cap said none).
+// One held as its window is kept to its pace (capPace) has the share of
+// the window's time gone by for its cap
 function capHeldSaid(h, who) {
   if (!h?.capped) return null;
   const cap = h.capShare || h.capped, whole = Number.isInteger(cap);
   const used = whole ? Math.floor(h.used || 0) : Math.floor((h.used || 0) * 10) / 10;
   const v = { window: h.capWindow ? winWord(h.capWindow) : t("A usage window"), used, cap: capNum(cap) };
-  const short = t(h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
+  const short = t(h.capPace ? "{window} at {used}%, past its pace: {cap}% of its time gone by" : h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
   const lines = [who ? t("{who} is held: {why}.", { who, why: short }) : short];
   if (h.capSpends === "credits") lines.push(t("Its credits are spent only past 100%, so this cap holds it before any are used."));
   else if (h.capSpends === "extra usage") lines.push(t("Its extra usage is spent only past 100%, so this cap holds it before any is used."));
-  lines.push(h.capOwn && h.capWindow
+  else if (h.capSpends === "wallet balance") lines.push(t("Its wallet balance is spent only past 100%, so this cap holds it before any is used."));
+  const pill = h.capPace && paceOffAt(h);
+  lines.push(pill ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account's “{pill}”", { pill })
+    : h.capPace ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account → click its “{window}” meter", v) : h.capOwn && h.capWindow
     ? t("To use it now, raise or lift the cap: Providers → the account → click its “{window}” meter", v)
     : t("To use it now, raise or lift the cap: Providers → the account's “{pill}”", { pill: t("Cap {n}%", { n: capNum(cap) }) }));
   return { short, long: lines.join(" "), title: lines.join("\n") };
@@ -1179,7 +1283,7 @@ magpie.plugin("gateway", (ctx) => {
       const json = (a) => JSON.stringify(a, (k, v) => (k === "seen" ? undefined : v));
       const same = (a, b) => json(a) === json(b);
       if (was && !$("#view-gateway").classList.contains("loading") && same({ ...was, gateway: { ...was.gateway, calls: 0 } }, { ...providers, gateway: { ...providers.gateway, calls: 0 } })) {
-        if (!same(was.gateway.calls, providers.gateway.calls)) renderActivity();
+        if (!same(was.gateway.calls, providers.gateway.calls) && !gatewayHeld(renderActivity)) renderActivity();
       } else renderGatewayView();
       // other computers' agents are asked again when drawn the same too
       if (gatewayHides("agents")) remoteAgentsAt($("#gatewayKeysBlock"));
@@ -1614,16 +1718,26 @@ function effortSpan(levels) {
 function modelInfo(m) {
   const box = el("span", "minfo");
   const lines = [];
-  const levels = m.efforts || [];
+  // a group left to its models' levels says the ones they share; Codex's
+  // Persistent and Ultra, offered beside them, are said apart (codex)
+  const all = m.efforts || [];
+  const levels = m.group && !m.named && m.shared?.length ? all.filter((l) => m.shared.includes(l)) : all;
+  const codex = all.filter((l) => !levels.includes(l));
   // a decision model answers a routing group's questions, it doesn't reason
   if (decideEntry(m)) lines.push(t(m.group ? "Decision group: System One and routing groups ask it, agents never see it" : "Decision model: routing groups ask it, agents never see it"));
   else if (levels.length) {
     box.append(el("span", "badge mi-effort", effortSpan(levels)));
     // a group's levels are not its own: they are the ones every model in it
-    // has, as its images are whichever member's and its window the largest's
-    lines.push(m.group
-      ? t("Reasoning: {levels} (the levels every model in it has)", { levels: levels.map((l) => t(l)).join(", ") })
-      : t("Reasoning: {levels}", { levels: levels.map((l) => t(l)).join(", ") }));
+    // has, as its images are whichever member's and its window the largest's,
+    // or the ones the user named on it. Codex's Persistent and Ultra, offered
+    // beside the shared ones, are said apart: a member without one is sent
+    // its strongest (zyh6036 on X read Persistent as one every model has)
+    const say = (ls) => ls.map((l) => t(l)).join(", ");
+    if (m.group && m.named) lines.push(t("Reasoning: {levels} (the levels named on the group)", { levels: say(levels) }));
+    else if (m.group) {
+      lines.push(t("Reasoning: {levels} (the levels every model in it has)", { levels: say(levels) }));
+      if (codex.length) lines.push(t("Codex also: {levels} (sent as each model's strongest)", { levels: say(codex) }));
+    } else lines.push(t("Reasoning: {levels}", { levels: say(levels) }));
   } else lines.push(t("Reasoning levels: none known"));
   // nothing read of its images either way: magpie counts it text-only for a
   // describer (gateway.blindTo), which is not the same as its list saying so,

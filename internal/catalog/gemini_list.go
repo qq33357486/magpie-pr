@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/redirect"
 )
 
 // FetchGemini lists the models at a Gemini API's base (…/v1beta), as
@@ -139,14 +141,14 @@ func geminiPage(ctx context.Context, u, key string, headers map[string]string, b
 	for k, v := range headers {
 		PutUserHeader(req.Header, k, v)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := redirect.Keyed(http.DefaultClient).Do(req)
 	if err != nil {
 		return nil, "", 0, err
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if res.StatusCode != http.StatusOK {
-		return nil, "", res.StatusCode, &ListError{URL: u, Status: res.StatusCode, StatusText: res.Status, Msg: errorMessage(b)}
+		return nil, "", res.StatusCode, listRefused(ctx, u, res, b)
 	}
 	var v struct {
 		Models []geminiModel `json:"models"`

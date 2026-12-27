@@ -98,6 +98,7 @@ func Rename(from, to string) error {
 	// the vendor's list last fetched goes with it
 	os.Rename(catalog.LivePath(from), catalog.LivePath(to))
 	os.Rename(catalog.LivePath(decisionsID(from)), catalog.LivePath(decisionsID(to)))
+	os.Rename(bedrockPath(from), bedrockPath(to))
 	if err := store(f); err != nil {
 		return err
 	}
@@ -167,9 +168,13 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		for k, m := range g.Off {
 			g.Off[k] = to(m)
 		}
-		g.Weights = renamedWeights(g.Weights, to)
+		for k, m := range g.RuleOnly {
+			g.RuleOnly[k] = to(m)
+		}
+		g.renameWeights(to)
 		g.Caps = renamedWeights(g.Caps, to)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, to)
+		g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, to)
 		g.MapClassifiers(to)
 		g.Pick = to(g.Pick)
 		g.Review = to(g.Review)
@@ -325,6 +330,10 @@ func (r Renames) Same(o Renames) bool {
 		at(r.merged) == at(o.merged)
 }
 
+// Equal is whether o names every id as r does. With no providers.json each
+// read makes renames of its own, so they are never the Same.
+func (r Renames) Equal(o Renames) bool { return r.Same(o) || reflect.DeepEqual(r, o) }
+
 type gaveTo struct {
 	Until time.Time `json:"until"`
 	To    string    `json:"to"`
@@ -365,6 +374,22 @@ func (r Renames) Own(id string, at time.Time) string {
 		return to
 	}
 	return id
+}
+
+// Owners are the providers Own may say a call of id is of, whenever the
+// call was.
+func (r Renames) Owners(id string) []string {
+	to, ok := r.now[id]
+	if !ok {
+		to = id
+	}
+	ids := []string{to}
+	for _, g := range r.gave[id] {
+		if !slices.Contains(ids, g.To) {
+			ids = append(ids, g.To)
+		}
+	}
+	return ids
 }
 
 // ProbeOf is Of for one of magpie's own requests (probelog): one sent
@@ -557,7 +582,7 @@ func renamesOf(ps []Provider, deleted []Deleted) Renames {
 		if p.Hidden {
 			continue
 		}
-		for _, u := range []string{p.Chat, p.Responses, p.Anthropic, p.Gemini, p.Decide} {
+		for _, u := range []string{p.Chat, p.Responses, p.Anthropic, p.Gemini, p.Decide, p.Decisions} {
 			h := HostOf(u)
 			// a provider's id (one stored by hand can have a dot, b.ai)
 			// is that provider's, never a host's

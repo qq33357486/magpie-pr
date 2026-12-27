@@ -82,7 +82,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           }
           await browser.close();
         });
-        page = await (await browser.newContext({ viewport: { width, height: 760 }, reducedMotion: "reduce" })).newPage();
+        page = await (await browser.newContext({ viewport: { width, height: 1100 }, reducedMotion: "reduce" })).newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         const errors = [];
@@ -151,8 +151,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await pill("k3").waitFor();
         await page.waitForTimeout(300);
         // the Enter that was refused can open the menu again on the pill
-        // drawn in the field's place: pick from it, else open it
-        if (!(await menu.isVisible())) await still("k3");
+        // drawn in the field's place: pick from it, else open it, again when
+        // it had only just opened and the click closed it
+        for (let i = 0; i < 5 && !(await menu.isVisible()); i++) {
+          await still("k3");
+          await menu.waitFor({ timeout: 2000 }).catch(() => {});
+        }
         await menu.waitFor();
         await item(w.month).click();
         await box.waitFor();

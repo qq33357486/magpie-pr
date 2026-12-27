@@ -14,6 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openAdd } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 
@@ -51,7 +52,7 @@ const L = {
   en: { mark: "Ban risk", name: "ZCode (GLM Coding Plan)", title: (n) => n + " accounts can be suspended", anyway: "Sign in anyway", cancel: "Cancel",
     note: /^Zhipu may suspend a ZCode Start Plan it sees used outside the ZCode app: accounts have been suspended \(405, code 3012\) after use through magpie\. Use an account you can afford to lose\.$/ },
   zh: { mark: "有封号风险", title: (n) => n + " 账号可能被封禁", anyway: "仍然登录", cancel: "取消",
-    note: /^智谱可能封禁在 ZCode 应用之外使用的 ZCode Start Plan：已有账号在经 magpie 使用后被封（405，错误码 3012）。请用丢了也不心疼的账号。$/ },
+    note: /^智谱可能封禁在 ZCode 应用之外使用的 ZCode Start Plan：已有账号在经 magpie 使用后被封（405，错误码 3012）。请勿使用重要账号。$/ },
   "zh-TW": { mark: "有封號風險", note: /^智譜可能封禁在 ZCode 應用之外使用的 ZCode Start Plan.*3012/ },
   ja: { mark: "停止の恐れ", note: /^Zhipu は、ZCode アプリ以外で使われている ZCode Start Plan を停止することがあります。.*3012/ },
   de: { mark: "Sperre möglich", note: /^Zhipu kann einen ZCode Start Plan sperren, .*3012/ },
@@ -98,7 +99,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", server(lang, asked, false));
         await page.goto("http://magpie.test/?view=providers");
-        await page.locator("#addProvider").click();
+        await openAdd(page);
         const sheet = page.locator("#addSheet");
         const tile = sheet.locator('.tile[data-pick="ZCode"]');
         await tile.waitFor();

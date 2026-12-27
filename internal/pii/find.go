@@ -73,6 +73,9 @@ type backend struct {
 	// for that read instead of reading it beside it (subagents started
 	// at once send one system prompt each)
 	reading map[[32]byte]chan struct{} // guarded by cache.mu
+	// later are the texts read after their requests were answered, by
+	// hash: one copy of each, for all such readings (keepLater)
+	later map[[32]byte]*laterText // guarded by cache.mu
 	// speed is how fast the model read of late, in bytes a second
 	// (math.Float64bits; 0 before it has read a chunk): what wontFit
 	// judges a request's time by
@@ -107,6 +110,22 @@ type boundedKey struct{}
 // IsBounded says whether ctx is Bounded.
 func IsBounded(ctx context.Context) bool { v, _ := ctx.Value(boundedKey{}).(bool); return v }
 
+// TellUnread is ctx for a caller that has to know whether every text was
+// read: v is set where a Find for it answers without that, an answer with
+// no error included (Bounded's, of texts an earlier request sent unread).
+func TellUnread(ctx context.Context, v *atomic.Bool) context.Context {
+	return context.WithValue(ctx, unreadKey{}, v)
+}
+
+type unreadKey struct{}
+
+// SayUnread says a text of ctx's Find was not read (TellUnread).
+func SayUnread(ctx context.Context) {
+	if v, _ := ctx.Value(unreadKey{}).(*atomic.Bool); v != nil {
+		v.Store(true)
+	}
+}
+
 // Full is ctx for a caller that needs every text read, not the early
 // answer for what an earlier request sent unread: a rule pack is asked
 // for all of its texts and fails closed if any is left.
@@ -127,27 +146,34 @@ const backlogCap = guardChunk
 type sentSet struct {
 	mu        sync.Mutex
 	cur, prev map[[32]byte]bool
-	// added says a hash was added since the set was last written
-	added bool
+	// fresh are the hashes added since the set was last written, sentKept
+	// at most: past that, and after a write that failed, lost says the
+	// whole set is to be written
+	fresh [][32]byte
+	lost  bool
 }
 
 const sentMax = 50000
 
-// mark adds ks, and says which were in the set already.
-func (s *sentSet) mark(ks [][32]byte) map[[32]byte]bool {
+// mark adds us, and says which were in the set already.
+func (s *sentSet) mark(us []unit) map[[32]byte]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	was := map[[32]byte]bool{}
-	for _, k := range ks {
-		if s.cur[k] || s.prev[k] {
-			was[k] = true
+	was := make(map[[32]byte]bool, len(us)) // most of a history was sent before
+	for _, u := range us {
+		if s.cur[u.k] || s.prev[u.k] {
+			was[u.k] = true
 		}
 	}
-	for _, k := range ks {
-		if !was[k] {
-			s.added = true
+	for _, u := range us {
+		if !was[u.k] && !s.cur[u.k] && !s.lost {
+			if len(s.fresh) < sentKept {
+				s.fresh = append(s.fresh, u.k)
+			} else {
+				s.fresh, s.lost = nil, true
+			}
 		}
-		s.add(k)
+		s.add(u.k)
 	}
 	return was
 }
@@ -169,19 +195,26 @@ func (s *sentSet) keep(ks [][32]byte) {
 	}
 }
 
-// take is the set's hashes but those drop says to leave out, the newest
-// generation first and max at most, when any were added since the last
-// take or all is set (ok). The caller holds what drop reads.
-func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]byte, ok bool) {
+// takeFresh is the hashes added since the set was last written but those
+// drop says to leave out, or whole when the whole set is to be written.
+// The caller holds what drop reads.
+func (s *sentSet) takeFresh(drop func([32]byte) bool) (ks [][32]byte, whole bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.added && !all {
-		return nil, false
-	}
-	s.added = false
+	ks, s.fresh = slices.DeleteFunc(s.fresh, drop), nil
+	return ks, s.lost
+}
+
+// take is the set's hashes but those drop says to leave out, the newest
+// generation first and max at most, for a write of the whole set. The
+// caller holds what drop reads.
+func (s *sentSet) take(drop func([32]byte) bool, max int) (ks [][32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fresh, s.lost = nil, false
 	for k := range s.cur {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !drop(k) {
 			ks = append(ks, k)
@@ -189,19 +222,19 @@ func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]by
 	}
 	for k := range s.prev {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !s.cur[k] && !drop(k) {
 			ks = append(ks, k)
 		}
 	}
-	return ks, true
+	return ks
 }
 
 // again says the set wasn't written after all: the next take writes it.
 func (s *sentSet) again() {
 	s.mu.Lock()
-	s.added = true
+	s.fresh, s.lost = nil, true
 	s.mu.Unlock()
 }
 
@@ -223,12 +256,10 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	// sent now: what was sent unread before is the backlog
 	lenient := IsBounded(ctx)
 	full := isFull(ctx)
-	var ks [][32]byte
-	for _, u := range b.missing(texts, miss, nil) {
-		ks = append(ks, textSum(u))
-	}
-	backlog := b.sent.mark(ks)
-	if len(backlog) < len(ks) {
+	seen := make(map[[32]byte]bool, len(miss))
+	left := b.missing(texts, miss, nil, seen, nil)
+	backlog := b.sent.mark(left)
+	if len(backlog) < len(left) {
 		b.saveSentSoon() // what is new in the set is kept for after a restart
 	}
 	// A request with a bound (masking's waits) or a Bounded one is
@@ -240,7 +271,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	until, bounded := ctx.Deadline()
 	early := !full && (bounded || lenient)
 	if ctx.Err() != nil {
-		return b.partial(ctx, texts)
+		return b.partial(ctx, texts, miss, out)
 	}
 	if err := b.heldBack(); err != nil {
 		return nil, err
@@ -255,7 +286,11 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	// it took its first turn on the caller's goroutine
 	var queued atomic.Bool
 	b.readers.Add(1)
-	go func() {
+	// the goroutine below has lists of its own: this one may answer with
+	// what is known (partial) while it reads. Their pieces, hashed by
+	// missing above, are only read from here on. ctx and texts are its own
+	// variables too: it lets go of the request once that is answered.
+	go func(ctx context.Context, texts []string, out [][]redact.Found, miss []unread) {
 		defer b.readers.Done()
 		held, heldAfter := false, false // the turn, and whether taken after the answer
 		defer func() {
@@ -273,33 +308,27 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			}
 		}
 		rctx := ctx
-		after := context.WithoutCancel(ctx)
-		if bounded {
-			var stop context.CancelFunc
-			after, stop = context.WithDeadline(after, until)
-			defer stop()
-		}
 		// what this call's chunks found, by hash, whatever the cache
 		// lets go of meanwhile
 		got := map[[32]byte][]redact.Found{}
-		out, miss := b.known(texts, got)
+		miss = b.still(texts, miss, got, out)
 		read := 0                   // of the backlog
 		skip := map[[32]byte]bool{} // own text there is no time for
 		// pick is what the model reads next of what is left: before the
 		// answer, what the request adds that there is time for; after
 		// it, the rest (of a Bounded request's backlog, backlogCap)
-		pick := func() []string {
-			var keep []string
-			for _, u := range b.missing(texts, miss, got) {
-				k := textSum(u)
+		pick := func() []unit {
+			left = b.missing(texts, miss, got, seen, left[:0])
+			keep := left[:0]
+			for _, u := range left {
 				switch {
 				case !early:
 				case !answered:
-					if backlog[k] || skip[k] {
+					if backlog[u.k] || skip[u.k] {
 						continue
 					}
 				case lenient:
-					if backlog[k] && read >= backlogCap {
+					if backlog[u.k] && read >= backlogCap {
 						continue
 					}
 				}
@@ -322,7 +351,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			var latest time.Time
 			if early && !answered {
 				if bounded {
-					latest = b.wontFit(texts, miss, got, backlog, until, skip, held)
+					latest = b.wontFit(units, until, skip, held)
 					units = pick()
 				}
 				if len(units) == 0 {
@@ -332,12 +361,25 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 						err = errWontFit
 					} else if lenient {
 						err = nil // as before: nothing found in the rest
+						SayUnread(ctx)
 					}
 					if err != nil {
 						err = &Partial{Missing: len(miss), Of: len(texts), Err: err}
 					}
 					answer(result{slices.Clone(out), err})
-					rctx = after
+					// many requests wait here at once, up to until, for
+					// one model: none keeps its body, its ctx's values or
+					// the texts the model has read (keepLater)
+					rctx = context.Background()
+					if bounded {
+						var stop context.CancelFunc
+						rctx, stop = context.WithDeadline(rctx, until)
+						defer stop()
+					}
+					ctx, left = rctx, nil
+					var letGo func()
+					texts, letGo = b.keepLater(texts, miss)
+					defer letGo()
 					units = pick()
 				}
 			}
@@ -353,7 +395,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			// reads after its own, goes before the next chunk
 			n := 0
 			for _, u := range units {
-				n += len(u)
+				n += len(u.s)
 			}
 			var give func()
 			if held {
@@ -373,7 +415,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				// the turn came too late for what the request waits
 				// for: it goes now, and that is read after it
 				for _, u := range units {
-					skip[textSum(u)] = true
+					skip[u.k] = true
 				}
 				continue
 			}
@@ -434,11 +476,11 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			miss = b.still(texts, miss, got, out)
 		}
 		answer(result{out, nil})
-	}()
+	}(ctx, texts, slices.Clone(out), slices.Clone(miss))
 	select {
 	case r := <-done:
 		if r.err == errWaitEnded {
-			return b.partial(ctx, texts)
+			return b.partial(ctx, texts, miss, out)
 		}
 		return r.out, r.err
 	case <-ctx.Done():
@@ -448,7 +490,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				return r.out, r.err
 			}
 		}
-		return b.partial(ctx, texts)
+		return b.partial(ctx, texts, miss, out)
 	}
 }
 
@@ -468,21 +510,68 @@ func classifySafely(classify func([]string) ([][]redact.Found, error), texts []s
 	return classify(texts)
 }
 
+// laterText is a text the model reads after its request was answered,
+// with how many such readings wait for it.
+type laterText struct {
+	s string
+	n int
+}
+
+// keepLater is texts for a reading that goes on after its request was
+// answered: those in miss alone, at their places, each one copy however
+// many readings wait for it. An agent sends its whole history on every
+// turn, and each turn's reading waits for the same texts of it: with 16
+// conversations going, each kept a copy of all of its own. letGo ends it.
+func (b *backend) keepLater(texts []string, miss []unread) (kept []string, letGo func()) {
+	kept = make([]string, len(texts))
+	ks := make([][32]byte, 0, len(miss))
+	b.cache.mu.Lock()
+	defer b.cache.mu.Unlock()
+	if b.later == nil {
+		b.later = map[[32]byte]*laterText{}
+	}
+	for i := range miss {
+		u := &miss[i]
+		l := b.later[u.k]
+		if l == nil {
+			l = &laterText{s: texts[u.i]}
+			b.later[u.k] = l
+		}
+		l.n++
+		kept[u.i] = l.s
+		ks = append(ks, u.k)
+	}
+	return kept, func() {
+		b.cache.mu.Lock()
+		defer b.cache.mu.Unlock()
+		for _, k := range ks {
+			if l := b.later[k]; l.n > 1 {
+				l.n--
+			} else {
+				delete(b.later, k)
+			}
+		}
+	}
+}
+
 // still is which of texts' miss are still missing, with got (this
 // call's answers) and what others' requests found meanwhile; out gets
-// what is known of the rest.
-func (b *backend) still(texts []string, miss []int, got map[[32]byte][]redact.Found, out [][]redact.Found) []int {
-	sub := make([]string, len(miss))
-	for j, i := range miss {
-		sub[j] = texts[i]
-	}
-	o, m := b.known(sub, got)
-	for j, i := range miss {
-		out[i] = o[j]
-	}
-	var left []int
-	for _, j := range m {
-		left = append(left, miss[j])
+// what is known of the rest. What is left is kept in miss's own memory.
+func (b *backend) still(texts []string, miss []unread, got map[[32]byte][]redact.Found, out [][]redact.Found) []unread {
+	left := miss[:0]
+	b.cache.mu.Lock()
+	defer b.cache.mu.Unlock()
+	for _, u := range miss {
+		t := texts[u.i]
+		fs, ok := b.have(t, u.k, got)
+		if !ok {
+			fs, ok = b.joined(t, &u, got)
+		}
+		if ok {
+			out[u.i] = fs
+			continue
+		}
+		left = append(left, u)
 	}
 	return left
 }
@@ -491,28 +580,27 @@ func (b *backend) still(texts []string, miss []int, got map[[32]byte][]redact.Fo
 // release a text between missing and claim, so check the cache and the
 // reads in progress under the same lock. A waiter looks again when
 // the first read it found ends.
-func (b *backend) claim(units []string) (chunks []string, parts [][]part, wait <-chan struct{}, release func()) {
+func (b *backend) claim(units []unit) (chunks []string, parts [][]part, wait <-chan struct{}, release func()) {
 	var rest []string
 	var ks [][32]byte
 	var n int
 	b.cache.mu.Lock()
 	for _, u := range units {
-		k := textSum(u)
-		if c := b.reading[k]; c != nil {
+		if c := b.reading[u.k]; c != nil {
 			if wait == nil {
 				wait = c
 			}
 			continue
 		}
-		if fs, ok := b.cache.get(k); ok && fits(fs, u) {
+		if fs, ok := b.cache.get(u.k); ok && fits(fs, u.s) {
 			continue
 		}
-		if len(rest) > 0 && n+len(u) > b.size() {
+		if len(rest) > 0 && n+len(u.s) > b.size() {
 			break
 		}
-		rest = append(rest, u)
-		ks = append(ks, k)
-		n += len(u) + len(sep)
+		rest = append(rest, u.s)
+		ks = append(ks, u.k)
+		n += len(u.s) + len(sep)
 	}
 	if len(rest) == 0 {
 		b.cache.mu.Unlock()
@@ -567,8 +655,8 @@ const learnMin = 1 << 10
 // late said (TestWaitsBench).
 const fitShare = 0.7
 
-// wontFit says whether the model reads what texts' miss add (not the
-// backlog, not got) before until, at its speed of late (speed), in
+// wontFit says whether the model reads own, what a request adds (not the
+// backlog, not got), before until, at its speed of late (speed), in
 // fitShare of the time to it, with the request holding a turn (held) or
 // not. It does: wontFit gives the latest time the
 // request's next turn may come for that. It doesn't: all of it goes in
@@ -585,37 +673,14 @@ const fitShare = 0.7
 // texts) had a median of 2019 ms with masking's 2s wait, and a P90 of
 // 14.4s with the 15s one; TestWaitsBench, at about their speed, 1.95s,
 // with 23 of 50 requests cut by the bound in a chunk's read.
-func (b *backend) wontFit(texts []string, miss []int, got map[[32]byte][]redact.Found, backlog map[[32]byte]bool, until time.Time, skip map[[32]byte]bool, held bool) time.Time {
+func (b *backend) wontFit(own []unit, until time.Time, skip map[[32]byte]bool, held bool) time.Time {
 	v := math.Float64frombits(b.speed.Load())
-	if v <= 0 {
+	if v <= 0 || len(own) == 0 {
 		return time.Time{}
 	}
-	seen := map[[32]byte]bool{}
-	var own [][32]byte
 	n := 0
-	b.cache.mu.Lock()
-	for _, i := range miss {
-		t := texts[i]
-		for _, p := range cut(t, b.size()) {
-			s := t[p.at:p.end]
-			k := textSum(s)
-			if seen[k] || backlog[k] || skip[k] {
-				continue
-			}
-			seen[k] = true
-			if _, ok := got[k]; ok {
-				continue
-			}
-			if fs, ok := b.cache.get(k); ok && fits(fs, s) {
-				continue
-			}
-			own = append(own, k)
-			n += len(s)
-		}
-	}
-	b.cache.mu.Unlock()
-	if len(own) == 0 {
-		return time.Time{}
+	for _, u := range own {
+		n += len(u.s)
 	}
 	read := time.Duration(float64(n) / v * float64(time.Second))
 	need := read
@@ -630,8 +695,8 @@ func (b *backend) wontFit(texts []string, miss []int, got map[[32]byte][]redact.
 	if float64(need) <= float64(time.Until(until))*fitShare {
 		return until.Add(-time.Duration(float64(read) / fitShare))
 	}
-	for _, k := range own {
-		skip[k] = true
+	for _, u := range own {
+		skip[u.k] = true
 	}
 	return time.Time{}
 }
@@ -685,9 +750,9 @@ func (p *Partial) Error() string {
 func (p *Partial) Unwrap() error { return p.Err }
 
 // partial is what is known of texts now that ctx ended, and a Partial
-// that says how much isn't.
-func (b *backend) partial(ctx context.Context, texts []string) ([][]redact.Found, error) {
-	out, miss := b.known(texts, nil)
+// that says how much isn't: out and miss are what known said of them.
+func (b *backend) partial(ctx context.Context, texts []string, miss []unread, out [][]redact.Found) ([][]redact.Found, error) {
+	miss = b.still(texts, miss, nil, out)
 	return out, &Partial{Missing: len(miss), Of: len(texts), Err: waitErr(ctx)}
 }
 
@@ -724,22 +789,17 @@ func (b *backend) takeTurn(ctx context.Context, left int, after bool, give func(
 		give()
 	}
 	for {
-		next, changed := b.queue.next(w)
-		if !next {
-			select {
-			case <-changed:
-				continue
-			case <-ctx.Done():
-				return false
-			}
+		turn := b.turn
+		if !b.queue.next(w) {
+			turn = nil // which nothing is ever sent on
 		}
 		select {
-		case b.turn <- struct{}{}:
+		case turn <- struct{}{}:
 			if !after {
 				b.queue.hold(1)
 			}
 			return true
-		case <-changed:
+		case <-w.look:
 		case <-ctx.Done():
 			return false
 		}
@@ -763,8 +823,8 @@ type queue struct {
 	waiters map[*waiter]bool
 	// held is how many requests not answered yet hold the turn
 	held int
-	// changed is closed when a request comes or goes, and made again
-	changed chan struct{}
+	// first is the one to take the turn next, nil when none may
+	first *waiter
 }
 
 // waiter is a request in a queue: left bytes to read, seq-th to come,
@@ -773,6 +833,19 @@ type waiter struct {
 	left  int
 	seq   uint64
 	after bool
+	// look is sent to when w has become the first, or no longer is
+	look chan struct{}
+}
+
+// before says whether w takes the turn before o.
+func (w *waiter) before(o *waiter) bool {
+	if w.after != o.after {
+		return o.after
+	}
+	if w.left != o.left {
+		return w.left < o.left
+	}
+	return w.seq < o.seq
 }
 
 // add puts a request with left bytes to read in q.
@@ -780,12 +853,12 @@ func (q *queue) add(left int, after bool) *waiter {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.seq++
-	w := &waiter{left, q.seq, after}
+	w := &waiter{left: left, seq: q.seq, after: after, look: make(chan struct{}, 1)}
 	if q.waiters == nil {
 		q.waiters = map[*waiter]bool{}
 	}
 	q.waiters[w] = true
-	q.changedLocked()
+	q.settle()
 	return w
 }
 
@@ -794,7 +867,7 @@ func (q *queue) remove(w *waiter) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.waiters, w)
-	q.changedLocked()
+	q.settle()
 }
 
 // hold counts n more requests not answered yet holding the turn.
@@ -802,37 +875,43 @@ func (q *queue) hold(n int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.held += n
-	q.changedLocked()
+	q.settle()
 }
 
-// changedLocked wakes those waiting on q to look again; q.mu is held.
-func (q *queue) changedLocked() {
-	if q.changed != nil {
-		close(q.changed)
-	}
-	q.changed = make(chan struct{})
-}
-
-// next says whether w is the one to take the turn next, and gives what
-// is closed when that may have changed.
-func (q *queue) next(w *waiter) (bool, <-chan struct{}) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if w.after && q.held > 0 {
-		return false, q.changed
-	}
-	for o := range q.waiters {
-		if o.after != w.after {
-			if w.after {
-				return false, q.changed
-			}
+// settle finds who is first now, and tells it and the one that was; q.mu
+// is held. The others wait on: each time a request came or went, or took
+// or gave back the turn, all of them were woken to find it still wasn't
+// theirs: ~150 wake-ups a request with some 30 waiting.
+func (q *queue) settle() {
+	var first *waiter
+	for w := range q.waiters {
+		if w.after && q.held > 0 {
 			continue
 		}
-		if o.left < w.left || o.left == w.left && o.seq < w.seq {
-			return false, q.changed
+		if first == nil || w.before(first) {
+			first = w
 		}
 	}
-	return true, q.changed
+	if first == q.first {
+		return
+	}
+	for _, w := range [2]*waiter{q.first, first} {
+		if w != nil {
+			select {
+			case w.look <- struct{}{}:
+			default: // told already, and it hasn't looked yet
+			}
+		}
+	}
+	q.first = first
+}
+
+// next says whether w is the one to take the turn next. When that changes
+// w.look is sent to.
+func (q *queue) next(w *waiter) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.first == w
 }
 
 // waitErr is a request's that stopped waiting for the model.
@@ -848,54 +927,98 @@ func textSum(s string) [32]byte {
 	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
 }
 
+// unread is a text neither got nor the cache knows whole: its place in
+// the request's texts, its hash, and the pieces the model reads it in
+// when it is too long for one read. It is hashed and cut once a request:
+// each look at what is left hashed and cut all of it again, five or more
+// times before the model read a word, then three times a chunk.
+type unread struct {
+	i  int
+	k  [32]byte
+	ps []piece
+}
+
+// piece is a part of a long text, hashed (sum) when first asked for.
+type piece struct {
+	span
+	k      [32]byte
+	summed bool
+}
+
+// sum is the hash of p's part of t.
+func (p *piece) sum(t string) [32]byte {
+	if !p.summed {
+		p.k, p.summed = textSum(t[p.at:p.end]), true
+	}
+	return p.k
+}
+
+// unit is a text or piece to ask the model about, and its hash.
+type unit struct {
+	s string
+	k [32]byte
+}
+
 // known is what is known of texts, from got (this call's answers) and the
 // cache, and which texts it isn't. A text kept whole is taken as it is;
 // a long one is put together from its pieces, once all of them are known,
 // and kept whole then too.
-func (b *backend) known(texts []string, got map[[32]byte][]redact.Found) (out [][]redact.Found, miss []int) {
+func (b *backend) known(texts []string, got map[[32]byte][]redact.Found) (out [][]redact.Found, miss []unread) {
 	out = make([][]redact.Found, len(texts))
 	b.cache.mu.Lock()
 	defer b.cache.mu.Unlock()
-	look := func(s string) ([]redact.Found, bool) {
-		k := textSum(s)
-		if fs, ok := got[k]; ok {
-			return fs, true
-		}
-		if fs, ok := b.cache.get(k); ok && fits(fs, s) {
-			return fs, true
-		}
-		return nil, false
-	}
 	for i, t := range texts {
-		if fs, ok := look(t); ok {
-			out[i] = fs
-			continue
-		}
-		ps := cut(t, b.size())
-		if len(ps) < 2 {
-			miss = append(miss, i)
-			continue
-		}
-		var all []redact.Found
-		ok := true
-		for _, p := range ps {
-			fs, have := look(t[p.at:p.end])
-			if !have {
-				ok = false
-				break
+		u := unread{i: i, k: textSum(t)}
+		fs, ok := b.have(t, u.k, got)
+		if !ok && len(t) > b.size() {
+			cs := cut(t, b.size())
+			u.ps = make([]piece, len(cs))
+			for j, c := range cs {
+				u.ps[j].span = c
 			}
-			for _, f := range fs {
-				all = append(all, redact.Found{Start: f.Start + p.at, End: f.End + p.at, Label: f.Label, Score: f.Score})
-			}
+			fs, ok = b.joined(t, &u, got)
 		}
 		if !ok {
-			miss = append(miss, i)
+			miss = append(miss, u)
 			continue
 		}
-		out[i] = spread(t, merge(all))
-		b.cache.put(textSum(t), out[i])
+		out[i] = fs
 	}
 	return out, miss
+}
+
+// have is what got or the cache knows of s, whose hash is k; b.cache.mu
+// is held.
+func (b *backend) have(s string, k [32]byte, got map[[32]byte][]redact.Found) ([]redact.Found, bool) {
+	if fs, ok := got[k]; ok {
+		return fs, true
+	}
+	if fs, ok := b.cache.get(k); ok && fits(fs, s) {
+		return fs, true
+	}
+	return nil, false
+}
+
+// joined is what is known of t, the text u is, from its pieces, once all
+// of them are known: it is kept whole then. b.cache.mu is held.
+func (b *backend) joined(t string, u *unread, got map[[32]byte][]redact.Found) ([]redact.Found, bool) {
+	if u.ps == nil {
+		return nil, false
+	}
+	var all []redact.Found
+	for j := range u.ps {
+		p := &u.ps[j]
+		fs, ok := b.have(t[p.at:p.end], p.sum(t), got)
+		if !ok {
+			return nil, false
+		}
+		for _, f := range fs {
+			all = append(all, redact.Found{Start: f.Start + p.at, End: f.End + p.at, Label: f.Label, Score: f.Score})
+		}
+	}
+	fs := spread(t, merge(all))
+	b.cache.put(u.k, fs)
+	return fs, true
 }
 
 // fits says every span of fs is inside t: one read from a damaged file
@@ -1099,41 +1222,34 @@ func merge(fs []redact.Found) []redact.Found {
 	return out
 }
 
-// missing are what of texts[miss] neither got nor the cache has, to ask
+// missing are what of texts' miss neither got nor the cache has, to ask
 // the model about: the texts whole, and the long ones' pieces, each once,
 // the last text's first: an agent's history is oldest first, and what is
-// new in a request is at its end.
-func (b *backend) missing(texts []string, miss []int, got map[[32]byte][]redact.Found) []string {
-	var out []string
-	seen := map[[32]byte]bool{}
+// new in a request is at its end. They are appended to out; seen is
+// emptied and used for which are there already.
+func (b *backend) missing(texts []string, miss []unread, got map[[32]byte][]redact.Found, seen map[[32]byte]bool, out []unit) []unit {
+	clear(seen)
 	b.cache.mu.Lock()
 	defer b.cache.mu.Unlock()
-	for j := len(miss) - 1; j >= 0; j-- {
-		t := texts[miss[j]]
-		ps := cut(t, b.size())
-		for q := len(ps) - 1; q >= 0; q-- {
-			p := ps[q]
-			s := t[p.at:p.end]
-			k := textSum(s)
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			if _, ok := got[k]; ok {
-				continue
-			}
-			if fs, ok := b.cache.get(k); ok && fits(fs, s) {
-				continue
-			}
-			out = append(out, s)
+	ask := func(s string, k [32]byte) {
+		if seen[k] {
+			return
 		}
-		if t == "" {
-			// as before: an empty text is asked about, and kept
-			k := sha256.Sum256(nil)
-			if !seen[k] {
-				seen[k] = true
-				out = append(out, "")
-			}
+		seen[k] = true
+		if _, ok := b.have(s, k, got); !ok {
+			out = append(out, unit{s, k})
+		}
+	}
+	for j := len(miss) - 1; j >= 0; j-- {
+		u := &miss[j]
+		t := texts[u.i]
+		if u.ps == nil {
+			ask(t, u.k)
+			continue
+		}
+		for q := len(u.ps) - 1; q >= 0; q-- {
+			p := &u.ps[q]
+			ask(t[p.at:p.end], p.sum(t))
 		}
 	}
 	return out
@@ -1152,26 +1268,29 @@ type part struct {
 // join puts texts into chunks, and says where in which each is.
 func join(texts []string) (chunks []string, parts [][]part) { return joinAt(texts, chunkSize) }
 
-// joinAt is join, its chunks up to size.
+// joinAt is join, its chunks up to size. A chunk is made at its length:
+// grown a text at a time, it was copied once for each text in it.
 func joinAt(texts []string, size int) (chunks []string, parts [][]part) {
-	cur, curParts := "", []part(nil)
-	flush := func() {
-		if curParts != nil {
-			chunks, parts = append(chunks, cur), append(parts, curParts)
-			cur, curParts = "", nil
+	for len(texts) > 0 {
+		n, of := len(texts[0]), 1
+		for of < len(texts) && n+len(sep)+len(texts[of]) <= size {
+			n += len(sep) + len(texts[of])
+			of++
 		}
+		chunk, ps := texts[0], []part{{texts[0], 0}}
+		if of > 1 {
+			var b strings.Builder
+			b.Grow(n)
+			b.WriteString(texts[0])
+			for _, t := range texts[1:of] {
+				b.WriteString(sep)
+				ps = append(ps, part{t, b.Len()})
+				b.WriteString(t)
+			}
+			chunk = b.String()
+		}
+		chunks, parts, texts = append(chunks, chunk), append(parts, ps), texts[of:]
 	}
-	for _, t := range texts {
-		if curParts != nil && len(cur)+len(sep)+len(t) > size {
-			flush()
-		}
-		if curParts != nil {
-			cur += sep
-		}
-		curParts = append(curParts, part{t, len(cur)})
-		cur += t
-	}
-	flush()
 	return chunks, parts
 }
 
@@ -1188,8 +1307,21 @@ func within(fs []redact.Found, a, b int) []redact.Found {
 	return out
 }
 
+// foundMax is how many texts, and pieces of long ones, each model's cache
+// holds the finds of. It has to hold every text of the conversations going
+// on at once: redact asks about all of them again every ten minutes
+// (cleanFor), one conversation after another, so once they don't fit, what
+// was dropped is what is asked for next. Eight agents near a million tokens
+// each (3.5 MB a request) are 27,000 entries, measured. With room for
+// 20,000, which this was, a conversation's whole history was unread again
+// from one such walk to the next: 27% of all the model read then was text
+// it had read before, and 64% where the user turned the model on, which
+// reads all of a request. 50,000 is fourteen such agents. Full, the cache
+// is 4.8 MB beside the finds (TestFullCacheObjects), 3.1 MB more.
+const foundMax = 50000
+
 // cache keeps what was found in the texts seen last, by their hashes.
-var cache = newLRU(20000)
+var cache = newLRU(foundMax)
 
 type lru struct {
 	mu  sync.Mutex

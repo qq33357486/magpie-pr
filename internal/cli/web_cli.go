@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/stats"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // webAddr is where `magpie web` listens unless told: beside the gateway.
@@ -172,6 +172,9 @@ func printWeb(w *gui.Web) {
 		carries = "MAGPIE_WEB_KEY"
 	}
 	fmt.Println(muted.Render("  the link carries " + carries + " · gateway " + advertisedURL() + " · Ctrl-C to stop"))
+	if l := netfsLine(); l != "" {
+		fmt.Println(l)
+	}
 }
 
 // lanWarning is said wherever the page is served on the network.

@@ -66,10 +66,12 @@
 //                          until a language is picked on the page (the lang
 //                          cookie). /zh-tw/'s docs links go to the Chinese
 //                          docs, /de/'s to English.
-//   /a/<id>, /api/shares, /api/shares/<id>
-//                          shared artifacts: a page a magpie user shared,
-//                          and sharing, updating and taking one down
-//                          (shares.js); a.usemagpie.ai serves their files
+//   /api/shares, /api/shares/<id>
+//                          shared artifacts: sharing a page, updating and
+//                          taking one down (shares.js). The pages are at
+//                          magpieusercontent.com/a/<id>, which answers these
+//                          too and nothing else; a.magpieusercontent.com
+//                          serves their files. /a/<id> here goes there.
 //   /g/<id>, /groups, /api/groups, /api/groups/<id>, /api/groups/report,
 //   /api/groups/like       shared routing groups: a group's page and the
 //                          gallery, and sharing, listing, counting and
@@ -94,7 +96,8 @@ import { SPONSORS } from "./sponsors.js";
 import { serve as serveFile, held, onR2, mirror, githubFile } from "./files.js";
 import { handle as pluginStats, prune as prunePlugins } from "./pluginstats.js";
 import { page as pluginPage } from "./pluginpage.js";
-import { api as shareAPI, page as sharePage, content as shareContent, prune as pruneShares, CONTENT as SHARE_HOST } from "./shares.js";
+import { ICON_MAX, imageType, pictureHeaders } from "./picture.js";
+import { api as shareAPI, page as sharePage, content as shareContent, oembed as shareOEmbed, prune as pruneShares, moved as shareMoved, PAGES as SHARE_PAGES, CONTENT as SHARE_HOST } from "./shares.js";
 import { api as groupAPI, page as groupPage, prune as pruneGroups } from "./groups.js";
 import { api as libraryAPI, page as libraryPage, prune as pruneLibrary } from "./libshares.js";
 import { api as liveAPI, ShareLive } from "./live.js";
@@ -128,27 +131,39 @@ const MOVED = { "/docs/mcp-hub": "/docs/mcp-router", "/docs/zh/mcp-hub": "/docs/
 // the languages the docs are written in besides English
 const DOC_LANGS = ["zh", "ja"];
 
+// shares answers a shared page and what it and its magpie ask, or null for
+// another path
+async function shares(req, env, ctx, url) {
+  if (url.pathname === "/api/oembed") return shareOEmbed(req, env);
+  if (url.pathname.startsWith("/api/visitors") || url.pathname.startsWith("/api/shares/")) {
+    const got = await liveAPI(req, env, ctx);
+    if (got) return got;
+  }
+  // a path neither knows (a malformed id, an unknown call) is a 404,
+  // not a Worker exception
+  if (url.pathname === "/api/shares" || url.pathname.startsWith("/api/shares/"))
+    return (await shareAPI(req, env, ctx)) || Response.json({ error: "no such call" }, { status: 404 });
+  return url.pathname.startsWith("/a/") ? sharePage(req, env) : null;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    // shared artifacts' own host serves their files and nothing else
+    const gone = shareMoved(req);
+    if (gone) return gone;
+    // shared artifacts' files have a host that serves nothing else, and
+    // their pages a domain with none of the site's own on it
     if (url.hostname === SHARE_HOST) return shareContent(req, env);
+    if (url.hostname === new URL(SHARE_PAGES).hostname) {
+      if (url.pathname === "/") return Response.redirect(SITE, 302);
+      return (await shares(req, env, ctx, url)) || new Response("not found\n", { status: 404 });
+    }
     if (url.hostname.startsWith("www.")) {
       url.hostname = url.hostname.slice(4);
       return Response.redirect(url.toString(), 301);
     }
-    if (url.pathname.startsWith("/api/visitors") || url.pathname.startsWith("/api/shares/")) {
-      const got = await liveAPI(req, env, ctx);
-      if (got) return got;
-    }
-    // a path neither knows (a malformed id, an unknown call) is a 404,
-    // not a Worker exception
-    if (url.pathname === "/api/shares" || url.pathname.startsWith("/api/shares/"))
-      return (await shareAPI(req, env, ctx)) || Response.json({ error: "no such call" }, { status: 404 });
-    if (url.pathname.startsWith("/a/")) {
-      const got = await sharePage(req, env);
-      if (got) return got;
-    }
+    const share = await shares(req, env, ctx, url);
+    if (share) return share;
     if (url.pathname === "/api/groups" || url.pathname.startsWith("/api/groups/")) return groupAPI(req, env, ctx);
     if (url.pathname.startsWith("/g/") || url.pathname === "/groups" || url.pathname === "/groups/") {
       const got = await groupPage(req, env);
@@ -249,7 +264,7 @@ export default {
       const asset = rel && rel.assets && rel.assets[SHORT[want] || want];
       if (!asset) return new Response(ch && !got ? `the ${ch} version isn't known yet\n` : "not found\n", { status: ch && !got ? 503 : 404, headers: NO_STORE });
       if (req.method === "GET") ctx.waitUntil(capture("magpie site download", { link: ch ? ch + "/" + want : want, file: SHORT[want] || want, client: client(req), country: country(req) }));
-      return Response.redirect(asset.url, 302);
+      return new Response(null, { status: 302, headers: { Location: asset.url, ...NO_STORE } });
     }
     // crawlers and old browsers ask for /favicon.ico whatever the page links
     if (url.pathname === "/favicon.ico") return Response.redirect(new URL("/favicon.png", url).toString(), 301);
@@ -494,11 +509,18 @@ export async function relay(req, url) {
 // errors, and a session recording with every input masked and every
 // [data-no-record] element left out (the contributors table's ~47,000
 // elements and the replay's canvas, which would otherwise be copied whole
-// at load and again at every change, at a cost a visitor feels); the recording
+// at load and again at every change, at a cost a visitor feels), and which of
+// the home page's sponsor cards came on screen (index.html); the recording
 // and the rest of the project's settings come from its remote config, so
 // flags aren't turned off. Nothing is loaded under Do Not Track or Global
 // Privacy Control. Its project is the daily count's.
-const WEB_ANALYTICS = `<script>if(!(navigator.doNotTrack=="1"||window.doNotTrack=="1"||navigator.globalPrivacyControl)){!function(t,e){var o,n,p,r;e.__SV||(window.posthog&&window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+" (stub)"},o="capture register unregister opt_out_capturing opt_in_capturing has_opted_out_capturing set_config".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);posthog.init("${POSTHOG_KEY}",{api_host:location.origin+"/r",ui_host:"https://us.posthog.com",persistence:"localStorage",person_profiles:"identified_only",capture_pageview:true,capture_pageleave:true,autocapture:true,enable_heatmaps:true,capture_dead_clicks:true,capture_exceptions:true,capture_performance:{web_vitals:true,network_timing:true},session_recording:{maskAllInputs:true,blockSelector:"[data-no-record]"},disable_surveys:true,respect_dnt:true})}</script>`;
+// PostHog reports a page's address with what follows its #, the addresses of
+// the links clicked and what the page shows, so a page whose address or text
+// can hold a key says data-no-analytics on its body and gets none of it:
+// /import, whose # carries a provider's key, and the docs page that builds
+// those links. Elsewhere the # is left out of every address
+// (disable_capture_url_hashes), those a browser kept from before included.
+const WEB_ANALYTICS = `<script>if(!(navigator.doNotTrack=="1"||window.doNotTrack=="1"||navigator.globalPrivacyControl)){!function(t,e){var o,n,p,r;e.__SV||(window.posthog&&window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+" (stub)"},o="capture register unregister opt_out_capturing opt_in_capturing has_opted_out_capturing set_config".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);posthog.init("${POSTHOG_KEY}",{api_host:location.origin+"/r",ui_host:"https://us.posthog.com",persistence:"localStorage",person_profiles:"identified_only",capture_pageview:true,capture_pageleave:true,autocapture:true,enable_heatmaps:true,capture_dead_clicks:true,capture_exceptions:true,capture_performance:{web_vitals:true,network_timing:true},session_recording:{maskAllInputs:true,blockSelector:"[data-no-record]"},disable_surveys:true,disable_capture_url_hashes:true,respect_dnt:true})}</script>`;
 const BEACON = WEB_ANALYTICS;
 
 // The contributors page: its #wall gets the lean head table credits-cli.mjs
@@ -528,7 +550,7 @@ export async function withWall(res, env, url) {
 
 function beacon(res) {
   if (!(res.headers.get("Content-Type") || "").startsWith("text/html")) return res;
-  return new HTMLRewriter().on("body", { element: (el) => el.append(BEACON, { html: true }) }).transform(res);
+  return new HTMLRewriter().on("body", { element: (el) => { if (!el.hasAttribute("data-no-analytics")) el.append(BEACON, { html: true }); } }).transform(res);
 }
 
 // How long answers are kept. A whole answer (from GitHub's API) for TTL; a
@@ -1546,8 +1568,6 @@ async function signature(tag, env, direct, viaAPI) {
 // looks: a plugin author's https picture would otherwise see the IP of
 // everyone who opened Discover. Nothing of the asker's request is passed
 // on, only the picture comes back, and Cloudflare keeps it a day.
-export const ICON_MAX = 1 << 20; // the app's MaxIcon
-
 export async function icon(raw) {
   let u;
   try {
@@ -1578,14 +1598,7 @@ export async function icon(raw) {
   if (b.byteLength > ICON_MAX) return new Response("the picture is over 1 MB\n", { status: 413 });
   const type = imageType(new Uint8Array(b));
   if (!type) return new Response("not a picture\n", { status: 415 });
-  return new Response(b, {
-    headers: {
-      "Content-Type": type,
-      "Cache-Control": "public, max-age=86400",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-    },
-  });
+  return new Response(b, { headers: pictureHeaders(type, 86400) });
 }
 
 async function readUpTo(res, max) {
@@ -1608,19 +1621,6 @@ async function readUpTo(res, max) {
     if (at >= out.length) break;
   }
   return out.buffer;
-}
-
-// imageType is the picture's type by its bytes, as the app's StoreIcon
-// takes them: PNG, JPEG, GIF, WebP, ICO or SVG; "" for anything else.
-export function imageType(b) {
-  const at = (i, ...xs) => xs.every((x, k) => b[i + k] === x);
-  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return "image/png";
-  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
-  if (at(0, 0, 0, 1, 0)) return "image/x-icon";
-  if (new TextDecoder().decode(b.subarray(0, 1024)).toLowerCase().includes("<svg")) return "image/svg+xml";
-  return "";
 }
 
 function json(v, status = 200, headers = {}) {

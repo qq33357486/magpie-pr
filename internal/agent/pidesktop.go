@@ -60,6 +60,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/sessions"
 	_ "github.com/yetone/magpie/internal/sqlitedb"
@@ -111,7 +112,8 @@ func piDesktopPart(dir string) string {
 	if _, err := os.Stat(path); err != nil {
 		return ""
 	}
-	db, closeDB, err := sessions.OpenUntouched(path)
+	db, closeDB, err := sessions.OpenLiveReadOnly(path)
+
 	if err != nil {
 		return ""
 	}
@@ -231,7 +233,8 @@ func PIDesktopURL(a *Agent) string {
 	if _, err := os.Stat(path); err != nil {
 		return ""
 	}
-	db, closeDB, err := sessions.OpenUntouched(path)
+	db, closeDB, err := sessions.OpenLiveReadOnly(path)
+
 	if err != nil {
 		return ""
 	}
@@ -339,7 +342,8 @@ func piDesktopWired(dir string) bool {
 	if _, err := os.Stat(path); err != nil {
 		return false
 	}
-	db, closeDB, err := sessions.OpenUntouched(path)
+	db, closeDB, err := sessions.OpenLiveReadOnly(path)
+
 	if err != nil {
 		return false
 	}
@@ -660,7 +664,7 @@ func piDesktopPutKey(e *piDesktopTx, value string) (bool, error) {
 	}
 	blob := g.Seal(nonce, nonce, []byte(value), nil)
 	path := piDesktopSecretPath(e.dir, piDesktopSecretRef)
-	f, err := os.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
+	f, err := appdir.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
 	if err != nil {
 		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}

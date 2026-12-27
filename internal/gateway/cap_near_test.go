@@ -81,6 +81,7 @@ func newNearCapBackend(t *testing.T, used, heard, after map[string]float64) *nea
 		}
 	}))
 	t.Cleanup(up.Close)
+	codexBaseIs(t, up.URL+"/backend-api/codex")
 	t.Cleanup(func() {
 		select {
 		case <-b.open:
@@ -88,9 +89,6 @@ func newNearCapBackend(t *testing.T, used, heard, after map[string]float64) *nea
 			close(b.open)
 		}
 	})
-	was := provider.CodexBase
-	provider.CodexBase = up.URL + "/backend-api/codex"
-	t.Cleanup(func() { provider.CodexBase = was })
 	return b
 }
 
@@ -542,7 +540,7 @@ func TestReadToldWaitsForACheck(t *testing.T) {
 		srv.nearCap.check.Lock()
 		defer srv.nearCap.check.Unlock()
 		armed.Store(true)
-		srv.nearCapOf(c, now)
+		srv.nearCapOf(&c, now)
 	}()
 	<-inCheck
 	told := make(chan struct{})

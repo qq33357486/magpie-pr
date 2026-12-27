@@ -35,7 +35,7 @@ func codexTitlesTo(h http.Header, body []byte, ours bool, session func() string)
 	if !isTitleKind(requestCallKind(h, requestSessionMetadata(h, body))) {
 		return ""
 	}
-	if to := settings.Shared().CodexTitles; to != "" {
+	if to := settings.Ref().CodexTitles; to != "" {
 		return to
 	}
 	return codexSideTo(body, ours, session)
@@ -92,7 +92,7 @@ func codexDescriptionsTo(h http.Header, body []byte, ours bool, session func() s
 	if !isDescriptionKind(requestCallKind(h, requestSessionMetadata(h, body))) {
 		return ""
 	}
-	if to := settings.Shared().CodexDescriptions; to != "" {
+	if to := settings.Ref().CodexDescriptions; to != "" {
 		return to
 	}
 	// Codex on a magpie model gets no schema upstream (#743), so an empty
@@ -163,6 +163,11 @@ func commitJSON(said string, shape titleShape) string {
 		}
 		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
 	}
+	// a call written out as text is no message (#11715); one further down
+	// is left, as a commit's body may quote such a tag
+	if first, _, _ := strings.Cut(t, "\n"); callOpens(first) {
+		return ""
+	}
 	fields := map[string]any{}
 	if strings.HasPrefix(t, "{") {
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) != nil {
@@ -175,6 +180,9 @@ func commitJSON(said string, shape titleShape) string {
 	}
 	given := func(name string) string {
 		v, _ := fields[name].(string)
+		if first, _, _ := strings.Cut(strings.TrimSpace(v), "\n"); callOpens(first) {
+			return ""
+		}
 		return strings.TrimSpace(v)
 	}
 	if len(fields) == 0 {
@@ -264,7 +272,7 @@ func codexPredictionsTo(h http.Header, body []byte, ours bool, session func() st
 	if !isPredictionKind(requestCallKind(h, requestSessionMetadata(h, body))) {
 		return ""
 	}
-	if to := settings.Shared().CodexPredictions; to != "" {
+	if to := settings.Ref().CodexPredictions; to != "" {
 		return to
 	}
 	// the app asks on the thread's model, but one of Codex's own when the
@@ -343,7 +351,7 @@ func codexSideBody(body []byte, keep string) []byte {
 		return body
 	}
 	var q map[string]json.RawMessage
-	if json.Unmarshal(body, &q) != nil {
+	if decodeJSONView(body, &q) != nil {
 		return body
 	}
 	offered := false
@@ -351,7 +359,7 @@ func codexSideBody(body []byte, keep string) []byte {
 	have := map[string]bool{}
 	take := func(raw json.RawMessage) {
 		var all []json.RawMessage
-		if json.Unmarshal(raw, &all) != nil {
+		if decodePart(raw, &all, shareRaw) != nil {
 			return
 		}
 		for _, t := range all {
@@ -361,7 +369,7 @@ func codexSideBody(body []byte, keep string) []byte {
 				Name  string            `json:"name"`
 				Tools []json.RawMessage `json:"tools"`
 			}
-			if keep == "" || json.Unmarshal(t, &tool) != nil {
+			if keep == "" || decodePart(t, &tool, shareRaw) != nil {
 				continue
 			}
 			nested := []json.RawMessage{t}
@@ -376,7 +384,7 @@ func codexSideBody(body []byte, keep string) []byte {
 					Type string `json:"type"`
 					Name string `json:"name"`
 				}
-				if json.Unmarshal(n, &fn) == nil && fn.Type == "function" && fn.Name == keep && !have[fn.Name] {
+				if decodePart(n, &fn, shareRaw) == nil && fn.Type == "function" && fn.Name == keep && !have[fn.Name] {
 					have[fn.Name] = true
 					kept = append(kept, n)
 				}
@@ -388,14 +396,14 @@ func codexSideBody(body []byte, keep string) []byte {
 	}
 	if raw, ok := q["input"]; ok {
 		var items []json.RawMessage
-		if json.Unmarshal(raw, &items) == nil {
+		if decodePart(raw, &items, shareRaw) == nil {
 			out := make([]json.RawMessage, 0, len(items))
 			for _, it := range items {
 				var item struct {
 					Type  string          `json:"type"`
 					Tools json.RawMessage `json:"tools"`
 				}
-				if json.Unmarshal(it, &item) == nil && item.Type == additionalToolsItem {
+				if decodePart(it, &item, shareRaw) == nil && item.Type == additionalToolsItem {
 					offered = true
 					take(item.Tools)
 					continue
@@ -447,7 +455,7 @@ func (s *Server) codexTitle(w http.ResponseWriter, r *http.Request, body []byte,
 	ctx := context.WithValue(r.Context(), titleCheckKey{}, check)
 	ctx = context.WithValue(ctx, titleShapeKey{}, &shape)
 	ctx = withSideTools(ctx, codexTitleTool)
-	if to == settings.Shared().CodexTitles {
+	if to == settings.Ref().CodexTitles {
 		// the model picked for titles in magpie's settings, not by the
 		// caller's key (#882)
 		ctx = magpieChose(ctx)
@@ -594,7 +602,7 @@ func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []
 		return ""
 	}
 	ctx := withSideTools(context.WithValue(r.Context(), titleCheckKey{}, check), "")
-	if to == settings.Shared().CodexPredictions {
+	if to == settings.Ref().CodexPredictions {
 		ctx = magpieChose(ctx)
 	}
 	ask := func(b []byte) (*recorder, compactResult, error) {
@@ -838,23 +846,31 @@ func predictionWantsObject(body []byte) bool {
 		} `json:"text"`
 		Input json.RawMessage `json:"input"`
 	}
-	if json.Unmarshal(body, &q) != nil {
+	if decodeJSONView(body, &q) != nil {
 		return true
 	}
 	if _, ok := q.Text.Format.Schema.Properties["suggestion"]; ok {
 		return true
 	}
-	var items []map[string]any
-	if json.Unmarshal(q.Input, &items) != nil {
+	var items []json.RawMessage
+	objects := decodePart(q.Input, &items, shareRaw) == nil
+	for _, it := range items {
+		objects = objects && (it[0] == '{' || it[0] == 'n')
+	}
+	if !objects {
 		var one string
 		if json.Unmarshal(q.Input, &one) == nil {
 			return strings.Contains(one, `"suggestion"`)
 		}
 		return true
 	}
-	for i := len(items) - 1; i >= 0; i-- {
-		typ, _ := items[i]["type"].(string)
-		role, text := itemText(items[i])
+	for _, raw := range slices.Backward(items) {
+		var it map[string]any
+		if json.Unmarshal(raw, &it) != nil {
+			return true
+		}
+		typ, _ := it["type"].(string)
+		role, text := itemText(it)
 		if (typ != "" && typ != "message") || (role != "user" && role != "developer" && role != "system") {
 			break
 		}
@@ -962,11 +978,12 @@ func summaryJSON(said string, shape titleShape) string {
 		}
 		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
 	}
+	t = beforeCall(t)
 	fields := map[string]any{}
 	if strings.HasPrefix(t, "{") {
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
 			if v, ok := labelled(fields, summaryLabels); ok {
-				t = v
+				t = beforeCall(v)
 			}
 		}
 	}
@@ -993,7 +1010,7 @@ func summaryJSON(said string, shape titleShape) string {
 			continue
 		}
 		v, _ := fields[name].(string)
-		if v = strings.Join(strings.Fields(v), " "); v == "" {
+		if v = strings.Join(strings.Fields(beforeCall(v)), " "); v == "" {
 			v = t
 		}
 		out[name] = clip(name, v)
@@ -1025,11 +1042,12 @@ func descriptionJSON(said string) string {
 		}
 		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
 	}
+	t = beforeCall(t)
 	if strings.HasPrefix(t, "{") {
 		fields := map[string]any{}
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
 			if v, ok := labelled(fields, descriptionLabels); ok {
-				t = v
+				t = beforeCall(v)
 			}
 		}
 	}
@@ -1206,7 +1224,7 @@ func titleShapeOf(body []byte) titleShape {
 			} `json:"format"`
 		} `json:"text"`
 	}
-	json.Unmarshal(body, &q)
+	decodeJSONView(body, &q)
 	return q.Text.Format.Schema
 }
 
@@ -1275,11 +1293,12 @@ func titleJSON(said string, shape titleShape) string {
 		}
 		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
 	}
+	t = beforeCall(t)
 	fields := map[string]any{}
 	if strings.HasPrefix(t, "{") {
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
 			if v, ok := labelled(fields, titleLabels); ok {
-				t = v
+				t = beforeCall(v)
 			}
 		}
 	}
@@ -1315,7 +1334,7 @@ func titleJSON(said string, shape titleShape) string {
 			continue
 		}
 		v, _ := fields[name].(string)
-		if v = strings.TrimSpace(v); v == "" {
+		if v = strings.TrimSpace(beforeCall(v)); v == "" {
 			v = t
 		}
 		out[name] = clip(name, v)

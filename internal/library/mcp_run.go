@@ -547,9 +547,11 @@ func runStart(s *runSession, spec runSpec, init json.RawMessage) (*runChild, jso
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
 			}
-			// a line that isn't JSON-RPC is a server logging to the
-			// wrong stream; agents pass over it too
-			if json.Unmarshal(sc.Bytes(), &m) != nil {
+			if p, ok := rpcPartsOf(sc.Bytes()); ok {
+				m.ID, m.Method = bytes.Clone(p.id), p.method
+			} else if json.Unmarshal(sc.Bytes(), &m) != nil {
+				// a line that isn't JSON-RPC is a server logging to the
+				// wrong stream; agents pass over it too
 				continue
 			}
 			line := slices.Clone(sc.Bytes())
@@ -582,7 +584,7 @@ func runStart(s *runSession, spec runSpec, init json.RawMessage) (*runChild, jso
 		select {
 		case reply, ok := <-ch:
 			var m rpcMsg
-			if ok && json.Unmarshal(reply, &m) == nil {
+			if ok && m.view(reply) == nil {
 				return &m, nil
 			}
 			h := failed("exited", "")
@@ -905,6 +907,18 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 	if !ok {
 		http.Error(w, "magpie gives Codex no server called "+name, http.StatusNotFound)
 		return
+	}
+	// magpie's own server asks the gateway as this computer's own,
+	// whatever key this request came with
+	if ownRoute(&Server{Args: spec.Args}) == gateway.VisionMCPPath {
+		if why := gateway.HeldFromVideo(r, body); why != "" {
+			if len(m.ID) == 0 {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			runReply(w, rpcError(m.ID, -32602, why))
+			return
+		}
 	}
 	if m.Method == "initialize" {
 		m.Params = namedIfNone(m.Params, gateway.RunClient(r))

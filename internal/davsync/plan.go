@@ -200,7 +200,11 @@ func previewed(pv *Plan, c Config, local, remote, merged backup.Bundle, bringIn,
 		}
 	}
 	if c.SignIns {
-		theirs, _ := remote.SignIns.Except(c.SignInsExcept) // the server's left out here: not put in
+		out, err := c.signInsOut()
+		if err != nil {
+			return err
+		}
+		theirs, _ := remote.SignIns.Except(out) // the server's left out here: not put in
 		theirs = theirs.LetGo(letGo(keptSignIns, local.SignIns))
 		_, plan, _ := provider.MergeSignIns(local.SignIns, theirs, prevSignIns)
 		pv.SignIns = plan.Count()
@@ -358,7 +362,7 @@ func itemsOf(b backup.Bundle, p string) map[string]item {
 }
 
 // agentNames are the agents whose own settings go, as their makers name them.
-var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "pi": "Pi"}
+var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "pi": "Pi", "omp": "omp"}
 
 // filesDigest is a digest of a plugin's carried files, "" for none: a
 // change to one of them is a change to the plugin.

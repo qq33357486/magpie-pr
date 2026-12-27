@@ -73,6 +73,19 @@ import (
 // Windows' (appdir.ZCodeHomeOn), and the one its detection judges for.
 var zcodeOS = runtime.GOOS
 
+// ZCodeCLI is the zcode command here: the program MAGPIE_ZCODE_BIN names,
+// else zcode as magpie finds any command (binAt). It is ZCode run in a
+// terminal, on the same ~/.zcode as the app: the community's build for
+// Windows (npm's zcode-app-cli) reads the provider_config.json magpie
+// writes, with no app installed. "" with none.
+func ZCodeCLI() string {
+	name := strings.TrimSpace(appdir.Getenv("MAGPIE_ZCODE_BIN"))
+	if name == "" {
+		name = "zcode"
+	}
+	return binAt(name)
+}
+
 func zcode(home string) *Agent {
 	// where ZCode keeps its data, moved there in its settings or not, under
 	// the home ZCode reads (HOME first, on Windows too)
@@ -91,12 +104,13 @@ func zcode(home string) *Agent {
 		ID: "zcode", Name: "ZCode", Icon: "zcode", Aliases: []string{"z-code"},
 		UA:  []string{"zcode"},
 		Dir: dir, Path: path,
-		// its app, or its ~/.zcode where an uninstall can't be told from
-		// it (Linux's AppImage); on Windows and a Mac the app is what
-		// says it is installed, never the folder an uninstall leaves
-		// behind (King_ FuFu on Discord, as Orca's #9712)
+		// its app or its zcode command (惜萱 on Discord: the CLI alone, on
+		// Windows, wasn't listed), or its ~/.zcode where an uninstall
+		// can't be told from it (Linux's AppImage); on Windows and a Mac
+		// the program is what says it is installed, never the folder an
+		// uninstall leaves behind (King_ FuFu on Discord, as Orca's #9712)
 		detect: func() bool {
-			if a.HasApp() {
+			if a.HasApp() || ZCodeCLI() != "" {
 				return true
 			}
 			if zcodeOS == "windows" || macAppRemoved("zcode") || Taken(dir) {
@@ -525,6 +539,22 @@ func zcodeLevelOptions(path string) map[string]map[string]any {
 	return out
 }
 
+// zcodeReasoningMap returns a user-set optionSpecs.reasoningLevel.map from a
+// model rule in provider_config.json so sync preserves custom ZCode mappings
+// (#10995).
+func zcodeReasoningMap(rule map[string]any) any {
+	if rule == nil {
+		return nil
+	}
+	c, _ := rule["config"].(map[string]any)
+	s, _ := c["optionSpecs"].(map[string]any)
+	rl, _ := s["reasoningLevel"].(map[string]any)
+	if rl == nil {
+		return nil
+	}
+	return rl["map"]
+}
+
 // zcodeDefaultLevel is medium where the model has it, else its middle level
 // that thinks.
 func zcodeDefaultLevel(levels []string) string {
@@ -692,7 +722,11 @@ func zcodeRules(path string, on, keep bool) error {
 				specs["maxOutputTokens"] = map[string]any{"max": out}
 			}
 			if levels := zcodeLevels(m.Efforts); levels != nil {
-				specs["reasoningLevel"] = map[string]any{"values": levels}
+				rl := map[string]any{"values": levels}
+				if prev := zcodeReasoningMap(ours[id]); prev != nil {
+					rl["map"] = prev
+				}
+				specs["reasoningLevel"] = rl
 			}
 			if len(specs) > 0 {
 				config["optionSpecs"] = specs

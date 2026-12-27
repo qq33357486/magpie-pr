@@ -114,7 +114,7 @@ func codexLookEvery(u map[string]SubscriptionQuota) time.Duration {
 			return codexNearOutEvery
 		}
 	}
-	return loginSwitchEvery
+	return piLookEvery(u)
 }
 
 // codexIdleAfter is how long no Codex session file has been written for
@@ -147,7 +147,7 @@ func codexDue(now, next time.Time, idle bool) bool {
 // accounts, given every (codexLookEvery), and whether that is for Codex
 // being idle: only an account not near out waits the longer while idle.
 func codexEveryAt(every time.Duration, now time.Time) (time.Duration, bool) {
-	if every >= loginSwitchEvery && codexIdle(now) {
+	if every >= loginSwitchEvery && codexIdle(now) && !piHasActiveAccount() {
 		return codexIdleLookEvery, true
 	}
 	return every, false
@@ -199,7 +199,7 @@ func SpentShareOf(routing string) float64 {
 // says: the share the account it is on is moved off at, and whether it is
 // kept on the first instead (keepsLogin).
 func loginSwitching(agent string) (share float64, keep bool) {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			return SpentShareOf(p.Routing), p.keepsLogin()
 		}
@@ -225,7 +225,7 @@ func loginSwitching(agent string) (share float64, keep bool) {
 // allowance was spent (WalterAIBuilder on X); it stays with the requests,
 // and so under Before expiry, one by one, which stays on one as well.
 func returnsToFirst(agent string) bool {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			// kept on the first (KeepLogin), set aside under SwitchOnly,
 			// is still the user's word that the first comes first
@@ -699,6 +699,7 @@ func SwitchWhenSpent(ctx context.Context, agent string) (string, error) {
 		log.Printf("%s: %s has used %g%% or more of its allowance; signed it in to %s", agent, from, share, to)
 		if agent == "codex" {
 			codexAppSwitched(true, true)
+			noteCodexContinue(from, to, time.Now())
 		}
 	}
 	if agent == "codex" {
@@ -850,6 +851,9 @@ func KeepOnAnAccountWithRoom(ctx context.Context) {
 				continue
 			}
 			lookAtSignIn(ctx, agent)
+		}
+		if readCodex {
+			lookAtPiSignIn(ctx)
 		}
 		// a sign-in made in Claude Code itself, or a proxy picked since,
 		// takes its account's proxy too (#1807)

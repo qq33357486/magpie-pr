@@ -53,9 +53,15 @@
   function post(win, msg) { win?.postMessage({ magpie: 1, ...msg }, "*"); }
 
   // the theme or the language changed: every page open is told
+  // Read only when a frame is there to hear it: theme() reads the computed
+  // style, and run on every write to <html>'s style it laid the whole open
+  // page out again at once (jimlee0824v2 on X). A frame that says hello
+  // later is sent the theme then
   function pushTheme() {
+    const to = [...pages.values(), ...panels.values()].filter((p) => p.hello);
+    if (!to.length) return;
     const data = theme();
-    for (const p of [...pages.values(), ...panels.values()]) if (p.hello) post(p.frame?.contentWindow, { event: "theme", data });
+    for (const p of to) post(p.frame?.contentWindow, { event: "theme", data });
   }
   new MutationObserver(pushTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang", "class", "style"] });
   // the look's stylesheet taken again (appearance.js lookPaint): a picture
@@ -154,7 +160,7 @@
         // a panel is told where it is: the provider whose editor it is in;
         // a page served to a browser, where its local service is through
         // this server (pageservice.go), relative to the page
-        return { ...theme(), context: p.context || {}, service: (!p.context && e.service) || "", visible: p.shown ?? true };
+        return { ...theme(), panel: !!p.context, context: p.context || {}, service: (!p.context && e.service) || "", visible: p.shown ?? true };
       case "theme":
         return theme();
       case "options.get":
@@ -335,7 +341,7 @@
       if (part) part.title = titled(e);
       let b = nav.querySelector(`button[data-plugin-page][data-view="${e.key}"]`);
       if (!b) b = tab(e);
-      else b.querySelector("span").textContent = titled(e);
+      else b.querySelector(":scope > span").textContent = titled(e);
       b.classList.toggle("on", view === e.key);
       // in the place of the built-in page it replaces, which steps aside
       // (and the reader on it is taken to the plugin's); else in the
@@ -363,10 +369,12 @@
     // a reload of a plugin's page, or the one the window was left on,
     // comes back to it once its tab is there; the one left on not when
     // it is left out of the sidebar, as a built-in page (start.js's
-    // startWant, from the page the window started on)
-    if (view === startView && !opened) {
+    // startWant, from the page the window started on). Come before start.js
+    // has run, neither is there yet, and there is nothing to do: the page
+    // is among those start.js can open on, and it opens it (#11257)
+    if (view === (window.startView ?? view) && !opened) {
       opened = true;
-      if (pages.has(startWant)) show(startWant);
+      if (pages.has(window.startWant)) show(startWant);
     }
   }
   let opened = false;

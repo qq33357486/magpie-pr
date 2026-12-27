@@ -278,10 +278,26 @@ func (s *Server) imageMCPCall(r *http.Request, m mcpMessage) (any, map[string]an
 // imageGenOff is the tools' answer while Settings turned image generation
 // off, which turns video off with it.
 func imageGenOff() (map[string]any, bool) {
-	if settings.Shared().ImageGen != "off" {
+	if settings.Ref().ImageGen != "off" {
 		return nil, false
 	}
 	return toolResult("Image generation is off in magpie: pick a model for it in Settings → Models → Images → Image generation", true), true
+}
+
+// videoOffSays is what a caller is told while Settings turned video
+// generation off.
+const videoOffSays = "Video generation is off in magpie: pick a model for it in Settings → Models → Images → Video generation"
+
+// videoGenOff is generate_video's answer while Settings turned video
+// generation off, alone or with image generation (amuwall on X).
+func videoGenOff() (map[string]any, bool) {
+	if off, ok := imageGenOff(); ok {
+		return off, true
+	}
+	if settings.Ref().VideoGen != "off" {
+		return nil, false
+	}
+	return toolResult(videoOffSays, true), true
 }
 
 // imageMCPDraw starts generate_image's drawing and answers with what it
@@ -402,6 +418,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 	var content []any
 	var urls, lost, revised, pixels []string
 	var files []MadeFile
+	var fetched AnswerImages
 	for i, d := range out.Data {
 		var img []byte
 		mt := d.Mime
@@ -415,7 +432,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 			out.Data[i].B64 = "" // each image's base64 goes as it is decoded
 		case d.URL != "":
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			img, mt, err = FetchImage(ctx, PublicClient(), d.URL)
+			img, mt, err = fetched.Fetch(ctx, PublicClient(), d.URL)
 			cancel()
 			if err != nil {
 				lost = append(lost, fmt.Sprintf("image %d was drawn but couldn't be downloaded (%v); the vendor keeps it at %s for a while: download it from there", i+1, err, d.URL))
@@ -475,7 +492,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 // download it, or, while it is still being made after imageMCPWithin,
 // with its id.
 func (s *Server) imageMCPFilm(r *http.Request, raw json.RawMessage) map[string]any {
-	if off, ok := imageGenOff(); ok {
+	if off, ok := videoGenOff(); ok {
 		return off
 	}
 	var a struct {
@@ -668,6 +685,11 @@ func (s *Server) imageMCPStart(key string, use *mcpUse, draw func() map[string]a
 	go func() {
 		defer st.running.Done()
 		defer close(j.done)
+		defer func() {
+			if panicked("an image's drawing", recover()) {
+				j.result = toolResult(errBroke.Error(), true)
+			}
+		}()
 		j.result = draw()
 		// a drawing holds the reply, its copies and the images for a moment:
 		// give the heap back to the system at once, as it is not asked again

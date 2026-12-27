@@ -111,6 +111,9 @@ type CarriedSkill struct {
 	Fetch  bool   `json:"fetch,omitempty"`
 	Hash   string `json:"hash,omitempty"`
 	Commit string `json:"commit,omitempty"`
+	// Calls is Skill.Calls: the skills of its source it calls, for the
+	// other computer's page to name too
+	Calls []SkillCall `json:"calls,omitempty"`
 }
 
 // A skill's file bigger than maxCarried is left out, and so are the
@@ -147,6 +150,7 @@ func Collect() (*Bundle, error) {
 		b.Instructions.Sets[i].File = ""
 		b.Instructions.Sets[i].Agents = slices.Clone(b.Instructions.Sets[i].Agents)
 		b.Instructions.Sets[i].Subs = slices.Clone(b.Instructions.Sets[i].Subs)
+		b.Instructions.Sets[i].SubLocked = slices.Clone(b.Instructions.Sets[i].SubLocked)
 	}
 	for _, s := range l.sets() {
 		if text := setText(l.textPath(s.ID)); text != "" {
@@ -230,6 +234,7 @@ func Collect() (*Bundle, error) {
 			c.From = tr.repoOf(s)
 		}
 		c.Name, c.Source, c.Agents, c.Called, c.Note, c.Router = s.Name, carriedSource(s), orNone(slices.Sorted(slices.Values(s.Agents))), s.Called, s.Note, s.Router
+		c.Calls = s.Calls
 		b.Skills = append(b.Skills, c)
 	}
 	subs := []*Subagent{}
@@ -321,7 +326,7 @@ func readSkillsMax(dirs []string, perFile, all int64) []*CarriedSkill {
 			if err != nil {
 				return nil
 			}
-			if p != dir && SkipInSkill(d.Name()) {
+			if p != dir && skipSkillEntry(d.Name(), d.IsDir()) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -402,6 +407,11 @@ func (b *Bundle) check() error {
 		for _, n := range s.Subs {
 			if c, err := checkSubName(n); err != nil || c != n {
 				return fmt.Errorf("set %q: sub-rule %q isn't one", s.ID, n)
+			}
+		}
+		for _, n := range s.SubLocked {
+			if !slices.Contains(s.Subs, n) {
+				return fmt.Errorf("set %q: locked sub-rule %q isn't in subs", s.ID, n)
 			}
 		}
 	}
@@ -564,8 +574,9 @@ func localFile(rel string) bool {
 		!slices.Contains(strings.Split(rel, "/"), "..")
 }
 
-// WithoutSecrets empties the values of the servers' environment variables
-// and headers that secret says hold one; their names stay, to be filled in.
+// WithoutSecrets empties the values of the servers' environment variables,
+// headers and tools' default arguments that secret says hold one; their
+// names stay, to be filled in.
 func (b *Bundle) WithoutSecrets(secret func(string) bool) {
 	// billion-context.json holds no keys (bili takes a key's variable or
 	// its own store's name), except a storage DSN's password: a file
@@ -587,6 +598,7 @@ func (b *Bundle) WithoutSecrets(secret func(string) bool) {
 	for i, s := range b.MCP {
 		c := *s
 		c.Env, c.Headers = blank(s.Env, secret), blank(s.Headers, secret)
+		c.ToolDefaults = s.ToolDefaults.Blank(secret)
 		c.Accounts = nil
 		for _, a := range s.Accounts {
 			a.Headers = blank(a.Headers, secret)
@@ -641,6 +653,7 @@ func (b *Bundle) WithSecrets(have *Bundle, secret func(string) bool) *Bundle {
 		i := slices.IndexFunc(have.MCP, func(h *Server) bool { return h.Name == s.Name })
 		if i >= 0 {
 			c.Env, c.Headers = filled(s.Env, have.MCP[i].Env, secret), filled(s.Headers, have.MCP[i].Headers, secret)
+			c.ToolDefaults = s.ToolDefaults.Filled(have.MCP[i].ToolDefaults, secret)
 			c.Accounts = nil
 			for _, a := range s.Accounts {
 				if j := slices.IndexFunc(have.MCP[i].Accounts, func(h Account) bool { return h.ID == a.ID }); j >= 0 {
@@ -795,7 +808,7 @@ func Put(b *Bundle) (*Result, error) {
 			for _, s := range b.Skills {
 				// turned off here stays off here: that is this computer's own
 				off := l.skill(s.Name) != nil && l.skill(s.Name).OffHere
-				n := &Skill{Name: s.Name, Source: s.Source, Agents: slices.Clone(orNone(s.Agents)), OffHere: off, Called: s.Called, Note: s.Note, Router: s.Router}
+				n := &Skill{Name: s.Name, Source: s.Source, Agents: slices.Clone(orNone(s.Agents)), OffHere: off, Called: s.Called, Note: s.Note, Router: s.Router, Calls: s.Calls}
 				// where it came from: the other computer's trace, else what
 				// this one has found itself (Group again) for the same skill,
 				// which a bundle from before From was carried says nothing of
@@ -911,6 +924,7 @@ func Put(b *Bundle) (*Result, error) {
 		for i := range l.Instructions.Sets {
 			l.Instructions.Sets[i].Agents = slices.Clone(l.Instructions.Sets[i].Agents)
 			l.Instructions.Sets[i].Subs = slices.Clone(l.Instructions.Sets[i].Subs)
+			l.Instructions.Sets[i].SubLocked = slices.Clone(l.Instructions.Sets[i].SubLocked)
 		}
 		// a bundle from a magpie before each set had a switch: its Active
 		// set is the one on, for every agent, as it was there
@@ -1043,8 +1057,15 @@ func Put(b *Bundle) (*Result, error) {
 	return res, err
 }
 
+// sameSource is whether two skills come from one place, whoever installed
+// them (Source.Anonymous).
 func sameSource(a, b *Source) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	x.Anonymous, y.Anonymous = false, false
+	return x == y
 }
 
 // sameFiles reports whether a folder here has what c carries.

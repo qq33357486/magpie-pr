@@ -179,9 +179,14 @@ func (l *Library) setFor(id string) *InstrSet {
 
 // onAlone switches set id on for every agent and the others off: the one
 // set the agents read, as before each had a switch.
+//
+// Through the management API a set managed in magpie stays as it is
+// (apiTakes refuses an Activate that would switch one off).
 func (l *Library) onAlone(id string) {
 	for i := range l.Instructions.Sets {
-		l.Instructions.Sets[i].On = false
+		if s := &l.Instructions.Sets[i]; !l.api || !l.managed(s.ID) {
+			s.On = false
+		}
 	}
 	s := l.setFor(id)
 	s.On, s.Agents, s.Picked = true, nil, false
@@ -205,6 +210,9 @@ func (l *Library) linked(p string) bool {
 // set is linked to is kept aside first and written, never removed: an
 // emptied set leaves it empty, and a text it has already is no write.
 func (l *Library) putText(p, text string) error {
+	if l.api && (l.linked(p) || usersFile(p)) {
+		return errManaged
+	}
 	if !l.linked(p) {
 		return writeText(p, text)
 	}
@@ -282,7 +290,8 @@ func (l *Library) wanted(agent string, all []*Target) string {
 
 // extraFor is what the agent gets besides the shared text: its own
 // additions, else those of an agent reading the very same file (a twin,
-// oneRowAFile's Same). Antigravity's app and agy read one GEMINI.md, and
+// oneRowAFile's Same). Antigravity's app, agy and Gemini CLI read one
+// GEMINI.md, and
 // the file holds the part of whichever is switched on: text kept for the
 // one switched on before was lost when the other took the file over.
 func (l *Library) extraFor(agent string, all []*Target) string {
@@ -549,13 +558,31 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		return
 	}
 	id := t.Agent.ID
+	former := l.formerOurs(t, all)
+	if len(former) > 0 && !(auto && l.instructionsLost()) {
+		// magpie's part in a file an older magpie wrote it into goes once
+		// this one is written (instr_former.go); not while the library
+		// reads empty, when that part may be the only copy left (#5709)
+		before := len(res.Problems)
+		defer func() {
+			if !slices.ContainsFunc(res.Problems[before:], func(p Problem) bool { return p.Agent == id }) && l.formerDone(t, all) {
+				leaveFormer(id, former, b, res)
+			}
+		}()
+	} else {
+		former = nil
+	}
 	a := l.applied(id)
 	if o := l.instrOwner(t, all); o != "" && o != id {
 		// the file is the part of another agent that reads it, switched
 		// on: Antigravity's app, switched off, took agy's part out of
-		// ~/.gemini/config/GEMINI.md they both read, as soon as agy's
-		// was written (vizmoe42 on X). Its sub-rules' files are the
-		// other's to write now, at the same places: left as they are
+		// the file they both read, as soon as agy's was written
+		// (vizmoe42 on X). Its sub-rules' files are the other's to write
+		// now, at the same places: left as they are, but for those
+		// beside a former file, whose part goes (instr_former.go)
+		if len(former) > 0 {
+			syncSubFiles(t, besideFormer(a.InstrFiles, former), nil, b, res)
+		}
 		a.Instructions, a.InstrHash, a.InstrFiles = false, "", nil
 		return
 	}
@@ -688,8 +715,8 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 
 // instrOwner is the agent whose part the file t's instructions are in
 // holds when it is also the file of other agents in all: the first of
-// them switched on, "" when none is. Antigravity's app and agy both read
-// ~/.gemini/config/GEMINI.md; one switched off takes nothing out of the
+// them switched on, "" when none is. Antigravity's app, agy and Gemini
+// CLI all read ~/.gemini/GEMINI.md; one switched off takes nothing out of the
 // file the other is switched on for. A file is the same one through a
 // link too (instrFile): ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md linked
 // to one ~/.agents/AGENTS.md had Codex, switched on, write its part and
@@ -799,26 +826,35 @@ type SetView struct {
 	Agents []string `json:"agents,omitempty"` // the agents it is for; none is every one
 	Picked bool     `json:"picked,omitempty"` // Agents alone, none being none (InstrSet.Picked)
 	File   string   `json:"file,omitempty"`   // the user's own file it is kept in
+	// Managed is a set kept in a file of the user's, as the management API
+	// lists it (instr_api.go): by name, without its text, file or
+	// sub-rules. The page's own view never has it.
+	Managed bool `json:"managed,omitempty"`
 	// Subs are its sub-rules (InstrSet.Subs), and Issues the links in its
 	// files that lead nowhere
 	Subs   []SubView   `json:"subs,omitempty"`
 	Issues []LinkIssue `json:"issues,omitempty"`
 }
 
-// SubView is a sub-rule of a set: its path in the set, and its text.
+// SubView is a sub-rule of a set: its path in the set, its text, and whether
+// it is locked against accidental edits, moves or removal.
 type SubView struct {
-	Name string `json:"name"`
-	Text string `json:"text"`
+	Name   string `json:"name"`
+	Text   string `json:"text"`
+	Locked bool   `json:"locked,omitempty"`
 }
 
 // ReadInstructions is the shared text and each agent's file.
-func ReadInstructions() (*InstructionsView, error) {
+func ReadInstructions() (*InstructionsView, error) { return readInstructions(false) }
+
+func readInstructions(api bool) (*InstructionsView, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	l, err := load()
 	if err != nil {
 		return nil, err
 	}
+	l.api = api
 	return l.instructionsView(targetsAsleep(false)), nil
 }
 
@@ -827,11 +863,18 @@ func ReadInstructions() (*InstructionsView, error) {
 // through every agent's folders, in WSL too, which one read of the Library
 // did three times over (#1624).
 func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *InstructionsView {
-	v := &InstructionsView{Shared: setText(l.sharedPath()), Agents: []AgentInstructions{}}
+	v := &InstructionsView{Agents: []AgentInstructions{}}
+	if !l.api || !l.managed(l.sharedSet()) {
+		v.Shared = setText(l.sharedPath())
+	}
 	for _, s := range l.sets() {
+		if l.api && l.managed(s.ID) {
+			v.Sets = append(v.Sets, SetView{ID: s.ID, Name: s.Name, On: s.On, Agents: slices.Clone(s.Agents), Picked: s.Picked, Managed: true})
+			continue
+		}
 		sv := SetView{ID: s.ID, Name: s.Name, Text: setText(l.textPath(s.ID)), On: s.On, Agents: slices.Clone(s.Agents), Picked: s.Picked, File: s.File}
 		for _, n := range s.Subs {
-			sv.Subs = append(sv.Subs, SubView{Name: n, Text: readText(subPath(s.ID, n))})
+			sv.Subs = append(sv.Subs, SubView{Name: n, Text: readText(subPath(s.ID, n)), Locked: slices.Contains(s.SubLocked, n)})
 		}
 		sv.Issues = l.setIssues(s)
 		v.Sets = append(v.Sets, sv)
@@ -846,7 +889,7 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 		keyOf[t.Agent.ID] = keys[len(keys)-1]
 		id := t.Agent.ID
 		ai := AgentInstructions{Agent: id, Name: t.Agent.Name, Icon: t.Agent.Icon, Path: t.Instructions,
-			On: slices.Contains(l.Instructions.Agents, id), Extra: readText(extraPath(id)), Profile: t.Profile, SharedBy: t.SharedBy}
+			On: slices.Contains(l.Instructions.Agents, id), Extra: l.extraShown(id), Profile: t.Profile, SharedBy: t.SharedBy}
 		file := instrText(t)
 		if o := own(file); o != "" {
 			ai.Own = strings.Count(o, "\n") + 1
@@ -889,7 +932,7 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 
 // oneRowAFile folds the rows of agents that read one file, keyed alike in
 // keys, into one row named for all of them (ggbr on Discord: Antigravity
-// and Antigravity CLI were two rows of ~/.gemini/config/GEMINI.md). The
+// and Antigravity CLI were two rows of one GEMINI.md). The
 // file holds one part, the first agent's switched on (instrOwner, whose
 // order rows have), so the row is that one's, with the others in Same;
 // none on, the first's. Switching the row off takes them all off, and on
@@ -977,12 +1020,14 @@ type InstructionsChange struct {
 	// giving it every set for every agent.
 	Join map[string]string `json:"join,omitempty"`
 	// The sub-rules (instr_pack.go): texts by set and path, saved after
-	// Texts; then one added, one moved (its links followed) and one
-	// removed.
+	// Texts; then one locked/unlocked, added, moved (its links followed),
+	// removed, or reordered.
 	SubTexts  map[string]map[string]*string `json:"subTexts,omitempty"`
+	SubLock   *SubLockChange                `json:"subLock,omitempty"`
 	SubAdd    *SubChange                    `json:"subAdd,omitempty"`
 	SubMove   *SubChange                    `json:"subMove,omitempty"`
 	SubRemove *SubChange                    `json:"subRemove,omitempty"`
+	SubOrder  *SubOrderChange               `json:"subOrder,omitempty"`
 }
 
 // changeInstructions is change for the instructions alone: it writes them
@@ -1020,8 +1065,16 @@ func changeInstructions(f func(l *Library) error) (*Result, error) {
 }
 
 // SaveInstructions saves the change and writes it into the agents.
-func SaveInstructions(c InstructionsChange) (*Result, error) {
+func SaveInstructions(c InstructionsChange) (*Result, error) { return saveInstructions(c, false) }
+
+func saveInstructions(c InstructionsChange, api bool) (*Result, error) {
 	return changeInstructions(func(l *Library) error {
+		if api {
+			l.api = true
+			if err := l.apiTakes(c); err != nil {
+				return err
+			}
+		}
 		// what each twin's own text becomes is settled before anything is
 		// written, so a refusal leaves every file as it was
 		drop, err := l.twinExtrasToDrop(c)
@@ -1120,6 +1173,9 @@ func (l *Library) twinExtrasToDrop(c InstructionsChange) ([]string, error) {
 				continue
 			}
 			p := extraPath(tw)
+			if l.api && usersFile(p) {
+				return nil, fmt.Errorf("what %s, which reads the same file as %s, gets besides: %w", tw, id, errManaged)
+			}
 			theirs := readText(p)
 			if theirs == "" {
 				continue
@@ -1506,6 +1562,9 @@ func KeepLinked(ctx context.Context, interval time.Duration) {
 		// rtk's folder in Codex's sandbox, for a Codex RTK was switched
 		// on for before magpie gave it one (rtk_codex_roots.go)
 		keepCodexRTKRoot()
+		// the Node.js context-mode runs on, once an agent updated it or
+		// that Node is gone (ctxmode_node.go)
+		keepCtxNode()
 		// bili start, while an agent goes through its /bili/ prefix
 		keepBiliServe(ctx)
 		// the skills and prompts of a Remote magpie's Library, when

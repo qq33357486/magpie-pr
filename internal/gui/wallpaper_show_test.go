@@ -127,6 +127,8 @@ func TestWallOverlaysStayOpaque(t *testing.T) {
 		"body.window .foot .status:not(:empty):not(.lift)",
 		// a menu is put on body by openProtoMenu, not in a page
 		".proto-menu .pm-item.pm-go",
+		// What's new's pinned heading, in the sheet (#modal), not a page
+		".whatsnew .wn-pin > div",
 		// paints translucent --card over opaque fixed --ground (--qt-sub-bg),
 		// hiding scrolling table cells while matching .qt-wrap (chen A12)
 		".qt .qt-sub",
@@ -158,7 +160,7 @@ func TestWallOverlaysStayOpaque(t *testing.T) {
 				// a ::before or ::after can't be in wallCSS's :is(); it
 				// takes --card from the element it is drawn on
 				sel = pseudo.ReplaceAllString(sel, "")
-				if !slices.Contains(wallOpaque, sel) && !slices.Contains(outside, sel) {
+				if !slices.Contains(wallOpaque, sel) && !slices.Contains(wallGlass, sel) && !slices.Contains(outside, sel) {
 					t.Errorf("%s: %q is drawn in --card over the page; add it to wallOpaque", f, sel)
 				}
 			}
@@ -196,6 +198,9 @@ func TestWallGroundsFollowThePicture(t *testing.T) {
 	for _, f := range files {
 		if strings.HasSuffix(f, "omarchy.css") {
 			continue // Omarchy draws no picture
+		}
+		if strings.HasSuffix(filepath.ToSlash(f), "plugins/skydive/window.css") {
+			continue // a window of its own with a .panel body, which wallCSS leaves out
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {

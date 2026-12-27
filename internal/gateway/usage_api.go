@@ -72,9 +72,11 @@ func (s *Server) usageSummary(w http.ResponseWriter, r *http.Request) {
 	if refuseParam(w, bad) {
 		return
 	}
+	notRemotes(access.Caller(r.Context()), &f)
 	out := usageapi.StateWhere(period, f)
 	if !local(r) {
 		out.Path = "" // where the log is on this machine
+		out.Unread = unreadAfar(out.Unread)
 	}
 	writeJSON(w, 200, out)
 }
@@ -91,6 +93,7 @@ func (s *Server) usageRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	offset, limit, f := asked.Offset, asked.Limit, asked.Filter
 	who := access.Caller(r.Context())
+	cut := notRemotes(who, &f)
 	if wantsUsageStream(r) {
 		s.usageStream(w, r, q.Get("cursor"), f, limit, who)
 		return
@@ -110,7 +113,24 @@ func (s *Server) usageRequests(w http.ResponseWriter, r *http.Request) {
 	if held {
 		page = usageapi.OwnPage(page, who.KeyID)
 	}
+	if cut {
+		page = usageapi.PickedMenus(page)
+		page.Computers = nil
+	}
+	if !local(r) {
+		page.Unread = unreadAfar(page.Unread)
+	}
 	writeJSON(w, 200, withoutClientIPs(page))
+}
+
+// unreadAfar is what another machine, a gateway key's holder, is told of the
+// usage log's file that can't be read: that it can't, not which file it is,
+// which is the owner's to know (as the key page and a refusal say it).
+func unreadAfar(file string) string {
+	if file == "" {
+		return ""
+	}
+	return "usage log"
 }
 
 // refuseParam answers a usage read whose query it can't take 400, naming

@@ -107,6 +107,33 @@ type caller struct {
 	// chain: the computers the request came through before this one, via
 	// first (ViaChainHeader); none for this computer's own
 	chain []string
+	// selves: the magpies the request was passed on through, by their
+	// catalog.Self, the one that sent it here last; of a model list, the
+	// magpie asking for it (provider.SelvesHeader, remote_loop.go)
+	selves []string
+	// elsewhere: the agent is on another computer (agentElsewhere), and
+	// so is the folder it names
+	elsewhere bool
+	// api: the API the agent speaks, as the magpie that passed the request
+	// on named it (provider.CallerAPIHeader), "" when none did
+	// (withClientAPI)
+	api provider.Protocol
+}
+
+// agentElsewhere: the agent r is from works on another computer, c what
+// its headers say of it. r's connection was made there, or came through a
+// proxy or tunnel (ownComputer), or a magpie on another computer passed it
+// on, over a forwarded port too. A second magpie on this computer that
+// shares its settings is this computer's.
+func agentElsewhere(r *http.Request, c caller) bool {
+	if !ownComputer(r) {
+		return true
+	}
+	if c.via == "" {
+		return false
+	}
+	id, _ := usage.Computer()
+	return c.viaID != id
 }
 
 type callerCtx struct{}
@@ -171,6 +198,10 @@ func passOnHold(ctx context.Context, req *http.Request, p provider.Provider) err
 func withCaller(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c := callerFrom(r)
+		if cameBack(c.selves) {
+			writeError(w, protoOfPath(r.URL.Path), http.StatusLoopDetected, cameBackError)
+			return
+		}
 		if c.hops >= catalog.MaxVia {
 			writeError(w, protoOfPath(r.URL.Path), http.StatusLoopDetected, "this request went round magpies that are each other's Remote magpie "+strconv.Itoa(c.hops)+" times: on one of them, turn off or remove the Remote magpie provider that points back")
 			return
@@ -190,6 +221,8 @@ func withCaller(next http.Handler) http.Handler {
 		r.Header.Del(ClaudeCacheTTLHeader)
 		r.Header.Del(MaskedAsHeader)
 		r.Header.Del(ViaChainHeader)
+		r.Header.Del(provider.SelvesHeader)
+		r.Header.Del(provider.CallerAPIHeader)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -212,6 +245,12 @@ func callerFrom(r *http.Request) caller {
 		}
 	}
 	c.keepTurn = keepTurnAsks(r)
+	if magpieAsks(r) || r.Header.Get(provider.DrawersHeader) != "" {
+		// a magpie's request, or its model list (asked as "magpie", with
+		// provider.listHeaders): either can only take away from what it
+		// is given here
+		c.selves = selvesOf(r.Header.Get(provider.SelvesHeader))
+	}
 	if magpieAsks(r) {
 		if n, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(HopsHeader))); err == nil && n > 0 {
 			c.hops = min(n, 1<<20)
@@ -226,6 +265,7 @@ func callerFrom(r *http.Request) caller {
 		if v := strings.TrimSpace(r.Header.Get(MaskedAsHeader)); len(v) <= 128 {
 			c.maskedAs = v
 		}
+		c.api = protocolNamed(r.Header.Get(provider.CallerAPIHeader))
 		if a := label(r.Header.Get(AgentHeader)); a != "" {
 			c.agent = usage.AgentOf(a)
 			c.via = label(r.Header.Get(ViaHeader))
@@ -242,6 +282,7 @@ func callerFrom(r *http.Request) caller {
 		// Desktop's keeps a settings.json of its own
 		c.claudeHere = (c.agent == "claude" || fromClaudeCode(r.Header)) && c.agent != "claude-desktop" && local(r)
 	}
+	c.elsewhere = agentElsewhere(r, c)
 	return c
 }
 
@@ -299,7 +340,9 @@ func callerOf(r *http.Request) caller {
 	if c, ok := r.Context().Value(callerCtx{}).(caller); ok {
 		return c
 	}
-	return caller{agent: agentOf(r)}
+	c := caller{agent: agentOf(r)}
+	c.elsewhere = agentElsewhere(r, c)
+	return c
 }
 
 // ruleAgentOf is the agent a group's rules (pause, send-to, agents=)
@@ -351,11 +394,19 @@ func passOnCaller(ctx context.Context, req *http.Request) {
 	}
 	c, ok := ctx.Value(callerCtx{}).(caller)
 	req.Header.Set(HopsHeader, strconv.Itoa(c.hops+1))
+	// the magpies it came through, and this one, for the remote to leave
+	// out a way back to any of them (remote_loop.go)
+	req.Header.Set(provider.SelvesHeader, strings.Join(append(slices.Clip(c.selves), catalog.Self()), ","))
 	req.Header.Del(MaskedAsHeader)
 	if fp := maskedAsOf(ctx); fp != "" {
 		// masked here already: the other magpie, masking by the same
 		// settings, doesn't again
 		req.Header.Set(MaskedAsHeader, fp)
+	}
+	req.Header.Del(provider.CallerAPIHeader)
+	if api := clientAPI(ctx); api != "" {
+		// the API the agent speaks, for a plugin there (withClientAPI)
+		req.Header.Set(provider.CallerAPIHeader, string(api))
 	}
 	if !ok {
 		return

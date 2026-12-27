@@ -75,7 +75,7 @@ func TestBridgeEchoedHistoryIsNoCredit(t *testing.T) {
 			if f := failure(500, body); f != failOther {
 				t.Errorf("%s %q: failure = %q", name, msg, f)
 			}
-			if f := failureOf(c, 500, body); f != failOther {
+			if f := failureOf(&c, 500, body); f != failOther {
 				t.Errorf("%s %q: failureOf = %q", name, msg, f)
 			}
 			if busy(500, body) {
@@ -106,13 +106,13 @@ func TestEchoedRequestReadsAsTheRefusal(t *testing.T) {
 		{503, "Service temporarily unavailable"},
 	} {
 		short := mustJSON(map[string]any{"error": map[string]any{"message": tc.said}})
-		want, wantOf := failure(tc.status, short), failureOf(c, tc.status, short)
+		want, wantOf := failure(tc.status, short), failureOf(&c, tc.status, short)
 		for _, sep := range []string{"; request payload: ", " | Request Body: ", " (request_body=", "\nREQUEST PAYLOAD:\n"} {
 			body := mustJSON(map[string]any{"error": map[string]any{"message": tc.said + sep + string(req)}})
 			if f := failure(tc.status, body); f != want {
 				t.Errorf("%d %q%q: failure = %q, want %q", tc.status, tc.said, sep, f, want)
 			}
-			if f := failureOf(c, tc.status, body); f != wantOf {
+			if f := failureOf(&c, tc.status, body); f != wantOf {
 				t.Errorf("%d %q%q: failureOf = %q, want %q", tc.status, tc.said, sep, f, wantOf)
 			}
 		}
@@ -285,6 +285,31 @@ func TestBridgeEchoedSystemWordsLearnNothing(t *testing.T) {
 	}
 	if !s.fits(p.ID, shapeDeferred, provider.Anthropic) || !s.fits(p.ID, shapeTurnSystem, provider.Anthropic) {
 		t.Error("a shape learned from the echoed session")
+	}
+}
+
+func BenchmarkWriteVendorErrorFrom(b *testing.B) {
+	p := provider.Provider{ID: "bridge", Name: "Bridge"}
+	res := &http.Response{StatusCode: 500, Status: "500 Internal Server Error", Header: http.Header{"Content-Type": {"application/json"}}}
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"Small", []byte(`{"error":{"message":"server busy","type":"bad_response_status_code"}}`)},
+		{"Echo590K", bridgeEchoed("Signed GenAI history contains content outside its Part layout", echoedRequest(590<<10))},
+	} {
+		msg := explained(p, "gemini-3-pro", res, tc.body)
+		for _, m := range []struct {
+			name string
+			text string
+		}{{"Explained", msg}, {"Default", ""}} {
+			b.Run(tc.name+"/"+m.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					writeVendorErrorFrom(httptest.NewRecorder(), provider.Anthropic, provider.Anthropic, p, res, m.text, tc.body)
+				}
+			})
+		}
 	}
 }
 

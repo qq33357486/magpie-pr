@@ -45,6 +45,9 @@ func ownMCP() []OwnMCP {
 	if canSearch() {
 		out = append(out, OwnMCP{"magpie-web-search", "Magpie Web Search", SearchMCPPath})
 	}
+	// read_video needs no model, but whoever reads this list mounts what it
+	// names: with image recognition off the server is there only for an
+	// agent given it in the Library
 	if _, ok := seer(); ok {
 		out = append(out, OwnMCP{"magpie-vision", "Magpie Image Recognition", VisionMCPPath})
 	}
@@ -76,7 +79,11 @@ func ownMCP() []OwnMCP {
 func (s *Server) ownMCPList(w http.ResponseWriter, r *http.Request) {
 	// a gateway key held to some MCP servers is told of those alone
 	who := access.Caller(r.Context())
-	ss := slices.DeleteFunc(ownMCP(), func(o OwnMCP) bool { ok, _ := who.MCPServer(o.Name); return !ok })
+	ss := slices.DeleteFunc(ownMCP(), func(o OwnMCP) bool {
+		ok, _ := who.MCPServer(o.Name)
+		// nor is one told of the plugins' tools it is refused
+		return !ok || o.Path == ToolsMCPPath && !toolsGiven(r)
+	})
 	out := map[string]any{"servers": ss}
 	// told only to whom mcpProxy lends the sign-ins
 	if local(r) || sharedWith(r) {
@@ -130,7 +137,7 @@ func OwnMCPTools(ctx context.Context) []OwnMCPServer {
 		case "magpie-web-search":
 			s.Tools = []string{searchMCPTool, fetchMCPTool}
 		case "magpie-vision":
-			s.Tools = []string{visionMCPTool}
+			s.Tools = []string{visionMCPTool, readVideoTool}
 		case imageServerName:
 			s.Tools = []string{GenerateImageTool, GenerateVideoTool, GenerationResultTool}
 		case memoryServerName:
@@ -167,7 +174,7 @@ type OwnMCPServer struct {
 // model sees, generate_image while none draws. One the user turned off
 // (Plugins › Built-in, Settings › Models › Images) is not: it says it
 // is off, as they chose. The other tools of the same servers (web_fetch,
-// the video tools) answer either way. The hub gives a Remote magpie's
+// read_video, the video tools) answer either way. The hub gives a Remote magpie's
 // copy of a dead one in its place (library/bridge_mcp.go): Norcleeh's
 // agents took the local web_search over the copy of the magpie in their
 // container that searches.
@@ -180,7 +187,7 @@ func OwnToolDead(route, tool string) bool {
 		return !ok && provider.HeldSettings().Vision != "off"
 	case route == ImageMCPPath && tool == GenerateImageTool:
 		_, ok := drawer()
-		return !ok && settings.Shared().ImageGen != "off"
+		return !ok && settings.Ref().ImageGen != "off"
 	}
 	return false
 }
@@ -234,14 +241,14 @@ func OwnUnready(name string) string {
 			return ""
 		}
 		if provider.HeldSettings().Vision == "off" {
-			return "Image recognition is off in Settings › Models › Images: its tool says so until a model is picked there"
+			return "Image recognition is off in Settings › Models › Images: analyze_image says so until a model is picked there. read_video works without it"
 		}
-		return "No model that sees images is set up yet: it reads images once a provider with one is added, and says so until then"
+		return "No model that sees images is set up yet: analyze_image says so until a provider with one is added. read_video works without one"
 	case imageServerName:
 		if _, ok := drawer(); ok {
 			return ""
 		}
-		if settings.Shared().ImageGen == "off" {
+		if settings.Ref().ImageGen == "off" {
 			return "Image generation is off in Settings › Models › Images: its tools say so until a model is picked there"
 		}
 		return "No model that draws images is set up yet: it draws once a provider with an image model is added, and says so until then"

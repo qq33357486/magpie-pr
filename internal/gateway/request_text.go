@@ -31,7 +31,7 @@ var InGatewayMode atomic.Pointer[func() bool]
 // be read is unknown, and hides it: a privacy switch the user turned off
 // isn't taken for on.
 func HidesRequestText() bool {
-	s, err := settings.SharedChecked()
+	s, err := settings.RefChecked()
 	if err != nil || s.HideRequestText {
 		return true
 	}
@@ -59,6 +59,8 @@ func withoutText(c Call) Call {
 	c.RequestBody, c.ResponseBody = "", ""
 	c.RequestTruncated, c.ResponseTruncated = false, false
 	c.maskIn = nil
+	c.told.forget()
+	c.told = nil
 	return c
 }
 

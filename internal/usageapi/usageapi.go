@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/labels"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -82,6 +83,9 @@ type Usage struct {
 	Accounts     []Group  `json:"accounts"`
 	CallerKeys   []Group  `json:"callerKeys"`
 	Path         string   `json:"path"`
+	// Unread is the log's file that couldn't be read when it was last
+	// looked at ("" when all of it could): calls may be missing (#11204)
+	Unread string `json:"unread,omitempty"`
 	// Providers are the period's calls by the provider set up for them,
 	// for the Overview's card of a provider with no balance or plan to
 	// read (a pay-as-you-go DashScope key, Puremilk_chun on X): only
@@ -135,8 +139,16 @@ func FilterIn(r *http.Request) usage.Filter {
 	return f
 }
 
+// unread is the usage log's file that couldn't be read, "" when it could.
+func unread() string {
+	if f := usage.LogUnread(); f != nil {
+		return f.Where()
+	}
+	return ""
+}
+
 func stateOf(s usage.Summary) Usage {
-	out := Usage{Summary: s, Agents: []Group{}, Models: []Group{}, Accounts: []Group{}, Providers: []Group{}, Path: Tilde(usage.Path())}
+	out := Usage{Summary: s, Agents: []Group{}, Models: []Group{}, Accounts: []Group{}, Providers: []Group{}, Path: Tilde(usage.Path()), Unread: unread()}
 	agents := clients()
 	for _, g := range s.Agents {
 		ug := Group{Group: g, Name: g.ID, Icon: "generic"}
@@ -231,7 +243,7 @@ func providerGroups(models []usage.Group, all []provider.Provider) []Group {
 		if icon == "" {
 			icon = "generic"
 		}
-		name := p.Name
+		name := p.Shown()
 		if name == "" {
 			name = p.ID
 		}
@@ -255,7 +267,7 @@ func providerFaces(all []provider.Provider) func(id string) Named {
 	return func(id string) Named {
 		a := Named{ID: id}
 		if p, ok := set[id]; ok && p.Name != "" {
-			a.Name, a.Icon = p.Name, p.Icon
+			a.Name, a.Icon = p.Shown(), p.Icon
 		} else if d, ok := renames.Gone(id); ok {
 			at := d.At
 			a.Name, a.Icon, a.Deleted = d.Shown(), d.Icon, &at
@@ -391,6 +403,12 @@ type Row struct {
 	// when magpie's record of its switches names the account
 	// (SessionAccount) the call was made on (agySignedIn)
 	SignedIn *Named `json:"signed_in,omitempty"`
+	// Labels are the user's own labels on its session, which the page's
+	// server puts on (internal/labels)
+	Labels []string `json:"labels,omitempty"`
+	// Title is its session's, for a call made on another computer that
+	// shares its sessions' titles (usage.SharedTitlesOf), masked there
+	Title string `json:"title,omitempty"`
 }
 
 // ModelSpeed is a usage.ModelSpeed with the name the page shows the model by.
@@ -424,6 +442,8 @@ type Ledger struct {
 	By      map[string][]Share `json:"by"`
 	ChartBy map[string][]Share `json:"chartBy,omitempty"`
 	Day     string             `json:"day,omitempty"`
+	// Unread is Usage's
+	Unread string `json:"unread,omitempty"`
 	// Provider is the one provider the filter keeps, if any: every cost
 	// of the page is of its calls alone, so a page whose currency is "by
 	// provider" shows them in what that provider sells in
@@ -443,6 +463,8 @@ type Ledger struct {
 	Agents    []Named  `json:"agents"`
 	Providers []Named  `json:"providers"`
 	Purposes  []string `json:"purposes"`
+	// Labels are every label in use on a session, for the page's filter
+	Labels []labels.Count `json:"labels,omitempty"`
 	// Accounts: the subscription accounts that answered calls in the
 	// period, for the Account filter (#557)
 	Accounts []Account `json:"accounts"`
@@ -519,7 +541,7 @@ type namer struct {
 
 func newNamer() namer {
 	all := provider.All()
-	n := namer{agents: clients(), which: providerFaces(all), access: map[string]string{}, pub: provider.PublicRefs(), agy: readAgySignIns(), models: newModelNames(), extra: usage.ExtraLookup()}
+	n := namer{agents: clients(), which: remoteFaces(providerFaces(all)), access: map[string]string{}, pub: provider.PublicRefs(), agy: readAgySignIns(), models: newModelNames(), extra: usage.ExtraLookup()}
 	for _, pr := range all {
 		if pr.Account != nil {
 			n.access[pr.ID] = "subscription"
@@ -542,7 +564,9 @@ func (n namer) row(r usage.Row, callerLabels, computerNames map[string]string) R
 	lr := Row{Row: r, AgentName: a.Name, Icon: a.Icon, ProviderName: n.which(r.Provider).Name, Canceled: r.Canceled()}
 	if n.extra != nil {
 		lr.Extra = n.extra(r)
+		lr.AskedEffort = usage.AskedLevel(r.Record, lr.AskedEffort)
 	}
+	lr.Effort = usage.SentLevel(r.Record)
 	if n.pub != nil {
 		lr.Model, lr.Requested = n.pub(r.Model), n.pub(r.Requested)
 	}
@@ -596,6 +620,7 @@ func ledgerOf(p usage.Period, f usage.Filter, offset int, l usage.RequestPage) L
 	out.BigWrite = l.Big
 	out.Tools = l.Tools
 	out.Day = f.Day
+	out.Unread = unread()
 	// one provider's currency for its costs; several have each their own
 	if !strings.Contains(f.Provider, usage.PickSep) {
 		out.Provider = f.Provider
@@ -734,6 +759,18 @@ func OwnPage(l Ledger, key string) Ledger {
 			by["callerKey"] = slices.DeleteFunc(by["callerKey"], func(s Share) bool { return s.ID != key })
 		}
 	}
+	l = PickedMenus(l)
+	accounts := map[string]bool{}
+	for _, r := range l.Rows {
+		accounts[r.Account()] = true
+	}
+	l.Accounts = slices.DeleteFunc(l.Accounts, func(a Account) bool { return !accounts[a.ID] })
+	return l
+}
+
+// PickedMenus is l with its agents and providers cut to those of the calls
+// it is filtered to: the lists are drawn from every call in the period.
+func PickedMenus(l Ledger) Ledger {
 	had := func(d string) map[string]bool {
 		m := map[string]bool{}
 		for _, s := range l.By[d] {
@@ -744,10 +781,5 @@ func OwnPage(l Ledger, key string) Ledger {
 	agents, providers := had("agent"), had("provider")
 	l.Agents = slices.DeleteFunc(l.Agents, func(a Named) bool { return !agents[a.ID] })
 	l.Providers = slices.DeleteFunc(l.Providers, func(a Named) bool { return !providers[a.ID] })
-	accounts := map[string]bool{}
-	for _, r := range l.Rows {
-		accounts[r.Account()] = true
-	}
-	l.Accounts = slices.DeleteFunc(l.Accounts, func(a Account) bool { return !accounts[a.ID] })
 	return l
 }

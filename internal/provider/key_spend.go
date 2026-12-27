@@ -61,7 +61,17 @@ type SpendCap struct {
 	// Since is when a cap in all was set, what it counts from; kept while
 	// the cap stays one in all, its amount changed or not
 	Since time.Time `json:"since,omitzero"`
+	// Tokens, on a provider's budget only (budget.go), makes it a budget
+	// of tokens instead of money: what its calls may use in the period,
+	// counted as a gateway key's token limit counts them (uncached input,
+	// output and cache writes; cache reads too when CacheReads), USD, CNY
+	// and Rate then 0. A key's spend cap is money alone (checkSpendCap).
+	Tokens     int64 `json:"tokens,omitempty"`
+	CacheReads bool  `json:"cacheReads,omitempty"`
 }
+
+// IsTokens says c is a budget of tokens, not money.
+func (c SpendCap) IsTokens() bool { return c.Tokens > 0 }
 
 // Amount is the cap as typed and its currency, "cny" or "usd".
 func (c SpendCap) Amount() (float64, string) {
@@ -126,7 +136,7 @@ func (c SpendCap) Window(now time.Time) (start, reset time.Time) {
 // limit with its own reset (access.Limit.Monthly) counts in it too.
 func (r SpendMonthlyReset) Window(now time.Time) (start, reset time.Time) {
 	home := now.Location()
-	loc := settings.Shared().Location()
+	loc := settings.Ref().Location()
 	if named, ok := zoneOf(r.Zone); ok && r.Zone != "" {
 		loc = named
 	}
@@ -166,7 +176,7 @@ func (r SpendMonthlyReset) Check(what string) error {
 }
 
 // KeySpendCap is the spend cap of p's key keyID, and whether it has one.
-func (p Provider) KeySpendCap(keyID string) (SpendCap, bool) {
+func (p *Provider) KeySpendCap(keyID string) (SpendCap, bool) {
 	c, ok := p.KeySpendCaps[strings.ToLower(keyID)]
 	return c, ok && c.USD > 0
 }
@@ -253,6 +263,9 @@ func normalizeSpendCap(c SpendCap) SpendCap {
 // its own currency, with a cap in yuan also carrying the rate it was set
 // at and the USD it worked out to.
 func checkSpendCap(c SpendCap) error {
+	if c.Tokens != 0 || c.CacheReads {
+		return fmt.Errorf("a spend cap is an amount of money; a budget of tokens is the whole provider's (magpie provider budget <id> day 100m tokens)")
+	}
 	switch c.Period {
 	case SpendDay, SpendMonth, SpendTotal:
 	default:

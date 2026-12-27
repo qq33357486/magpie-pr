@@ -18,14 +18,14 @@ import (
 // and its own providers' switches before anything reaches a vendor
 // (CrazyMouse_TT on X: a model of the user's own behind that magpie);
 // left off, it is sent the request masked here, as before.
-func (p Provider) SkipsRedaction() bool {
+func (p *Provider) SkipsRedaction() bool {
 	if !p.Unredacted {
 		return false
 	}
 	if p.Account != nil {
 		return true // the agent's sign-in or a plugin's: its vendor is where it goes
 	}
-	for _, b := range []string{p.Chat, p.Responses, p.Anthropic, p.Gemini, p.Decide} {
+	for _, b := range []string{p.Chat, p.Responses, p.Anthropic, p.Gemini, p.Decide, p.Decisions} {
 		if b != "" {
 			return true
 		}

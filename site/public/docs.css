@@ -242,7 +242,7 @@ img.cw-av { box-shadow: 0 0 0 1px var(--line); }
 .rp-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .rp-stage canvas.rp-layer { z-index: 0; inset: auto; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .rp-stage canvas.rp-fx { z-index: 1; }
-.rp-bird { position: absolute; left: 0; top: 0; z-index: 2; width: 40px; height: 40px; transform-origin: 0 0; will-change: transform; }
+.rp-bird { position: absolute; left: 0; top: 0; z-index: 2; width: 40px; height: 40px; transform-origin: 0 0; will-change: transform; pointer-events: none; }
 .rp-bird > * { display: block; width: 40px; height: 40px; }
 .rp-hud { position: absolute; left: 16px; right: 16px; top: 12px; z-index: 3; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; pointer-events: none; font-size: 13px; color: var(--ink2); font-variant-numeric: tabular-nums; contain: layout style; }
 .rp-hud, .rp-feed { text-shadow: 0 0 2px var(--card), 0 0 6px var(--card), 0 0 10px var(--card); }
@@ -349,6 +349,7 @@ input.bad { border-color: var(--warn); }
 .callout { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 14px 18px 14px 36px; margin: 0 0 20px; font-size: 14.5px; color: var(--ink2); position: relative; }
 .callout::before { content: ""; position: absolute; left: 17px; top: 23px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
 .callout b { color: var(--ink); }
+.callout.lead { color: var(--ink); font-size: 15.5px; border-color: var(--ink2); }
 .ui { font-weight: 600; color: var(--ink); }
 
 footer { border-top: 1px solid var(--line); padding: 28px 0 40px; font-size: 13.5px; color: var(--ink3); }
