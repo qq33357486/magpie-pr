@@ -121,7 +121,7 @@ func onSpare(t *testing.T, srv *Server, b *localPool, session string) {
 	if code, out := localTurn(t, srv, session, codexsummary.UserMessage("fix the login bug")); code != 200 {
 		t.Fatalf("%d %s", code, out)
 	}
-	if code, out := localTurn(t, srv, session, codexsummary.UserMessage("fix the login bug"), map[string]any{"type": "compaction_trigger"}); code != 200 || !strings.Contains(out, codexsummary.Mark) {
+	if code, out := localTurn(t, srv, session, codexsummary.UserMessage("fix the login bug"), map[string]any{"type": "compaction_trigger"}); code != 200 || !strings.Contains(out, codexsummary.ForkMark) {
 		t.Fatalf("compaction: %d %s", code, out)
 	}
 	if got := b.took(); got != "acct-2,acct-2" {

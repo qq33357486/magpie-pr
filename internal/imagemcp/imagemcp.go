@@ -548,7 +548,14 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 	// the images themselves, not URLs to fetch: the gateway fetches one a
 	// vendor keeps through the vendor's own proxy, the way it just reached
 	// it (#1576)
+	own, err := gateway.ImageVendorParams(raw)
+	if err != nil {
+		return "", err
+	}
 	req := map[string]any{"prompt": a.Prompt, "n": a.N, "response_format": "b64_json"}
+	for k, v := range own {
+		req[k] = v
+	}
 	if strings.TrimSpace(a.Model) != "" {
 		m, err := s.mediaModel(tool, a.Model)
 		if err != nil {
@@ -992,8 +999,15 @@ func (s *server) film(raw json.RawMessage, used *string, c caller) (string, erro
 	if err != nil {
 		return "", err
 	}
+	own, err := gateway.VideoVendorParams(raw)
+	if err != nil {
+		return "", err
+	}
 	project := s.project(c)
 	req := map[string]any{"prompt": a.Prompt}
+	for k, v := range own {
+		req[k] = v
+	}
 	if strings.TrimSpace(a.Model) != "" {
 		m, err := s.mediaModel(videoTool, a.Model)
 		if err != nil {

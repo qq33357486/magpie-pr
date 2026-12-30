@@ -3780,7 +3780,7 @@ Source: https://usemagpie.ai/docs/masking
 
 # Privacy masking
 
-magpie can mask what your agents send before it leaves this computer. API keys, passwords and tokens, and when you ask, emails, phone numbers and words of your own, go to the vendor as placeholders such as `{{API_KEY_es6eu6jk}}`. In the reply each placeholder turns back into its value, so your agent and your files keep the real thing and the vendor never sees it. It runs on this computer, in magpie’s gateway, and is **off by default**.
+magpie can mask what your agents send before it leaves this computer. API keys, passwords and tokens, and when you ask, emails, phone numbers and words of your own, go to the vendor as placeholders such as `{{API_KEY_es6eu6jk}}`. In the reply each placeholder turns back into its value, so your agent and your files keep the real thing while the vendor is sent the placeholder. It runs on this computer, in magpie’s gateway, and is **off by default**.
 
 > **It covers what goes through magpie.** An agent [connected to magpie](https://usemagpie.ai/docs/start) sends its requests through the gateway, and they are masked whichever provider or account answers. An agent that calls a vendor directly, not through magpie, is not covered.
 
@@ -3880,6 +3880,7 @@ A value the task needs as it is, such as a team address or a test key, goes in N
 - **A provider can skip it..** Send requests unmasked on a provider sends its requests as written: a model on this computer or your local network (Ollama, LM Studio), and, if you choose, any other provider, a subscription or a plugin’s provider too. Turned on for one that isn’t local, the editor says its vendor gets your requests unmasked. A request that can fall back to a provider still masked is masked. `magpie provider set ollama unmasked=yes` does the same.
 - **Or send what masking would change to one of them..** In Settings › Privacy & Security, Instead of masking, send to picks such a model. An agent’s request that masking would change then goes to it as written, so it can answer about the real names, and a request with nothing to mask goes where it was going. If that model fails, the request fails: it is never masked and sent to a vendor instead. Off by default.
 - **The model sees placeholders..** It can’t read or reason about a masked value; it can only pass it on. Put a value it must read under Never mask, and tell the agent what a placeholder is (above).
+- **A reply is used with the real values..** Masking covers what you send, not what comes back. A command the model writes with a placeholder in it runs with the real value, so read a command before you allow it, as you would without masking. An image’s address in a reply keeps its placeholders, since an app loads it by itself and would send the value to whoever the address names. A signed link to a picture still works, at its own address only.
 - **Text that reads as a variable stays..** After a password’s name, `$HOME`, `${DB_PASS}`, `%s`, `{{ x }}` and `<password>` go as written, and so does a real password of `$` and then only letters, digits and `_`, as in `$Passw0rd123`: add such a password to Masked words. One with any other sign in it, as in `$k9#mPq2v1`, is masked. In brackets, a password that is a word and a number, as in `{hunter2!}`, reads as code and goes as written too; `{k9#mPq2v1}` is masked.
 - **Rules find shapes..** A phone number in another country’s format or a name in free text needs Find with a local model, or your own Masked words and Masking rules. Try your own text in Try it first.
 
@@ -10158,7 +10159,7 @@ magpie codex fireworks-nexus/auto
 magpie claude fireworks-nexus/auto
 ```
 
-Pro and Team take only `auto`, Nexus Auto, and refuse an open model named directly with a 403, so `auto` is the preset's list. An Enterprise account's open models are typed in by id among the provider's models.
+Pro and Team take only `auto`, Nexus Auto, and refuse an open model named directly with a 403, unless the plan lets you choose a model. magpie asks Fireworks which it is: a key that may choose lists the open models for coding beside `auto`, with their Ultra-fast, Fast and Flex modes as models of their own, and any other lists `auto` alone. Spot isn't listed, as Fireworks keeps it to Tier 3+ and Enterprise accounts; if yours is one, type its id in among the provider's models.
 
 ## Claude and GPT in Nexus
 
@@ -10185,11 +10186,11 @@ Yes. The fireworks preset takes a Fireworks API key and asks Chat Completions at
 
 ### How is Fireworks Nexus different from Fireworks?
 
-Nexus is an account and plan of its own, with keys made at nexus.fireworks.ai. Its endpoints speak Chat, Responses and Messages, Nexus Auto picks the model, and Pro and Team take only auto.
+Nexus is an account and plan of its own, with keys made at nexus.fireworks.ai. Its endpoints speak Chat, Responses and Messages, Nexus Auto picks the model, and Pro and Team take only auto unless the plan lets you choose.
 
-### Why does Nexus list only auto?
+### Which models does Nexus list?
 
-Pro and Team refuse an open model named directly with a 403 and take only auto. An Enterprise account types its open models in by id.
+Nexus Auto, and where the plan lets you choose, the open models for coding with their Ultra-fast, Fast and Flex modes. Pro and Team are otherwise held to auto: an open model named directly is refused with a 403.
 
 ### How do I use Claude and GPT in Nexus?
 
@@ -10400,6 +10401,8 @@ Each computer can also keep its own provider settings, so only the providers' li
 Under What syncs in the sync's form, untick what each computer should keep as its own: providers, settings, agents' models, the library or memory (profiles, usage and sign-ins are under Advanced). A part not ticked is neither sent nor taken: this computer keeps its own, and the server keeps the others'. Ticked again later, it is joined like a first sync, with this computer's copy kept in the sync folder first. Preview a sync lists what would come here and what would go to the server, item by item, before anything changes; Sync now there runs that sync only if nothing changed since. Undo the last sync puts back what the last sync brought in, on this computer only.
 
 With Artifacts ticked, every page goes to the other computers with all its versions. Its data, comments, permissions and shared link stay on their own computer, and so does a version with more than 32 MB of new files. A page deleted on one computer is deleted on the others; where it has data, comments or a shared link, it is archived instead. When two computers change the same page before they sync, both pages are kept, one of them at a new address.
+
+For bigger pages, choose 128 MB, 512 MB or 1 GB under Largest page to sync on the computer that has them (`magpie webdav page-size 32|128|512|1024` in a terminal, the same for `s3`, `azure`, `drive` and `github`). They go in parts, over several syncs if it takes that. The other computers take them without a setting, once their magpie is up to date.
 
 With usage shared (under Advanced, on each computer), a computer puts one sealed file a day, for the last 90 days: what the Requests list shows of each call (time, agent, account, model, tokens, cost, how it went), and the Git repository it was made in as `host/owner/name`, taken from the remote's address without the user name or token in it. What was said isn't in it, nor the folder. The [labels](https://usemagpie.ai/docs/usage#labels) you put on sessions go beside it in a sealed file of their own, with the sessions' ids and when each label was put on or taken off, so all your computers show the same ones; of two changes to one label of a session, the later stands. Usage → Sessions then counts the other computers in its Projects chart, one bar a repository. After the update that added the repository, each computer adds it to the days it had shared, ten days each time usage is shared. A call made outside a repository, or whose session files are gone, has none: it isn't in that chart's count of other computers, and counts everywhere else as before.
 
@@ -10882,7 +10885,7 @@ curl -s http://127.0.0.1:3425/v1/magpie/keys              # the keys you issued,
 curl -s -X DELETE http://127.0.0.1:3425/v1/magpie/keys/k…  # revoke one early
 ```
 
-A program on this computer may call it with no key; a page in a browser may not. Another computer, a container or CI calls it with a gateway key you let issue keys, and every key it issues is held to that key: never a model or account it may not use, never past its own expiry, and what they spend counts against its limit. Turning it off or removing it stops its keys at once. The same from the command line, which prints the key alone:
+A program on this computer may call it with no key; a page in a browser may not. Another computer, a container or CI calls it with a gateway key you let issue keys, and every key it issues is held to that key: never a model or account it may not use, never past its own expiry, and what they spend counts against its limit. Turning it off, removing it or rotating it stops its keys at once. The same from the command line, which prints the key alone:
 
 ```
 magpie gateway-key issue --ttl 1h --name sandbox-1 --models office/codex/gpt-5 --tokens 200000
@@ -11744,6 +11747,10 @@ A plugin can serve TypeSafe’s System One API for its provider, so its models c
 
 A marked model, and one named `jev-*`, is offered as a classifier and kept from agents: a chat request to it is refused. Without `decide: true` on the provider, `decides` is ignored and every model stays one to chat with; `/v1/systemone` and `/v1/decisions` answer a marked model with a 400 that says `decide: true` is missing. A decision model may say it gives no text (`output: {text: false}`): with `decide` it is still one.
 
+### Embedding and rerank models
+
+For a model that only makes embeddings or only reranks, set `serves: "embedding"` or `serves: "rerank"`, in the `config` hook or on the `models` hook’s list. magpie then lists it for that API and not as one to chat with, and sends its requests to your `fetch` as `POST {baseURL}/embeddings` or `POST {baseURL}/rerank`. Without it, magpie goes by the model’s id and by what its `capabilities.output` says it gives. Set `serves` when the id doesn’t show the kind.
+
 ### The API a model speaks
 
 The AI SDK package named by `npm`, on the model or on the provider, decides the API. That decides the shape of the request your `fetch` receives. Whatever the agent sent, magpie’s gateway has already translated it:
@@ -12224,7 +12231,7 @@ Optional async `onSignIn(event, ctx)` hears of a subscription account that has t
 
 It runs in Bun once per agent request, before the JS gateway middleware, for every provider, Codex's own ChatGPT sign-in included. body is the agent API object. ctx contains `protocol`, `model`, `stream`, `path`, `agent`, `caller`, `key`, `session`, `cwd`, `query`, `options` and `signal`. `caller` is `{agent, name, via}`, as the middleware’s `ctx.caller`, in `onRequest` and `onResponse` alike. `key` is `{id, name}`, the gateway key the request came with, as Gateway keys lists it; it is absent with no key and never holds the secret. A request hook can’t turn a request away; a middleware’s `ctx.reject` can, before any provider is asked. The query is the latest user text, excluding tool results and images. Missing identity fields are empty; authorization headers are never included.
 
-Return an object to replace the request, or undefined to keep it. A hook that changes the model, streaming, the client's tools or its tool choice is rolled back, as a failure, and gets no `onResponse` for that request. Each hook receives a clone; mutations from failed or undefined hooks are discarded. Successful changes follow enabled plugin order. Each hook defaults to one second; `gatewayTimeoutMs` accepts integers from 100 to 30000 milliseconds; a value outside that range is clamped to the nearer bound. Until the user saves a value, the one the package declares under `magpie.options` applies. The chain sums budgets, clamped to 2–10 seconds, or takes the longest hook's own timeout when that is longer; host startup is bounded to 11 seconds, and the RPC after it to the chain budget plus one second (at least 11 seconds), so a slow start takes none of the hooks’ time. Settings → Plugins offers JSON options and call, latency, failure and outcome diagnostics. `ctx.report(code, bytes)` accepts ready/empty/unbound/unauthorized/unavailable/invalid/skipped and byte counts only. Statistics reset on reload and retain no private text. Use `ctx.signal` with fetch. Errors, invalid returns, timeouts and a host busy starting keep the request. Bun plugins have host privileges; install trusted code.
+Return an object to replace the request, or undefined to keep it. A hook that changes the model, streaming, the client's tools or its tool choice is rolled back, as a failure, and gets no `onResponse` for that request. Each hook receives a clone; mutations from failed or undefined hooks are discarded. Successful changes follow enabled plugin order. Each hook defaults to one second; `gatewayTimeoutMs` accepts integers from 100 to 300000 milliseconds (five minutes); a value outside that range is clamped to the nearer bound. Until the user saves a value, the one the package declares under `magpie.options` applies, up to 30000. The agent waits for the hook too, so its own timeout has to allow a long one. The chain sums budgets, clamped to 2–10 seconds, or takes the longest hook's own timeout when that is longer; host startup is bounded to 11 seconds, and the RPC after it to the chain budget plus one second (at least 11 seconds), so a slow start takes none of the hooks’ time. Settings → Plugins offers JSON options and call, latency, failure and outcome diagnostics. `ctx.report(code, bytes)` accepts ready/empty/unbound/unauthorized/unavailable/invalid/skipped and byte counts only. Statistics reset on reload and retain no private text. Use `ctx.signal` with fetch. Errors, invalid returns, timeouts and a host busy starting keep the request. Bun plugins have host privileges; install trusted code.
 
 Install with `magpie plugin add ./my-plugin`; save options with `magpie plugin options my-plugin '&lbrace;"serverUrl":"http://127.0.0.1:8000"&rbrace;'`. On/off and options changes reload the host; source-only edits need a configuration reload. Internal title/classifier requests skip the hook.
 

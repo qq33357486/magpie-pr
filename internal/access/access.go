@@ -154,8 +154,12 @@ func upstreamKey(secret string) bool {
 }
 
 type Key struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Icon is the picture before the key's name on the Gateway page, one of
+	// magpie's own names or a kept picture's "file:…" (chen on Discord),
+	// "" for none (icon.go).
+	Icon   string `json:"icon,omitempty"`
 	Off    bool   `json:"off,omitempty"`
 	LAN    bool   `json:"lan,omitempty"` // default key and durable migration marker
 	Secret string `json:"secret,omitempty"`
@@ -251,6 +255,11 @@ type Key struct {
 	// Issuer is the id of the key it was issued under, which bounds it
 	// (issue.go); "" for one the user made or issued themselves.
 	Issuer string `json:"issuer,omitempty"`
+	// IssuerSum tells the issuer's secret the key was issued under
+	// (secretSum): rotated since, the key stops working (identityOf), as
+	// whoever had the old value may have issued it. "" for one a magpie
+	// from before this issued, until its issuer is rotated (endIssued).
+	IssuerSum string `json:"issuerSum,omitempty"`
 	// Issues lets the key issue short-lived keys under itself
 	// (POST /v1/magpie/keys); an issued key never can.
 	Issues bool `json:"issues,omitempty"`
@@ -551,7 +560,7 @@ func List() ([]Key, error) {
 	for i := range keys {
 		k := &keys[i]
 		k.Masked = Masked(k.Secret)
-		k.Secret = ""
+		k.Secret, k.IssuerSum = "", ""
 	}
 	return keys, nil
 }
@@ -676,6 +685,8 @@ func random(n int) (string, error) {
 type Change struct {
 	Key  string `json:"key"`
 	Name string `json:"name"`
+	// Icon is what "icon-key" sets (Key.Icon); "" takes it away.
+	Icon string `json:"icon,omitempty"`
 	// Limit is what "limit-key" sets; nil or Unlimited takes the limit off.
 	Limit *Limit `json:"limit,omitempty"`
 	// Index is which of the key's limits "limit-key" sets and
@@ -829,9 +840,14 @@ func Update(action string, in Change) (string, error) {
 				}
 				secret = Prefix + token
 			}
+			endIssued(keys, keys[i])
 			keys[i].Secret = secret
 		case "rename-key":
 			keys[i].Name = name
+		case "icon-key":
+			if keys[i].Icon, err = cleanIcon(in.Icon); err != nil {
+				return "", err
+			}
 		case "limit-key":
 			lim, err := in.Limit.Valid()
 			if err != nil {
@@ -1125,7 +1141,7 @@ func Update(action string, in Change) (string, error) {
 		if groupShared[action] {
 			shareGroup(keys, i, Now().Round(0))
 		}
-		if defaultKey && action != "group-key" && action != "remove-key" && action != "rename-key" && action != "limit-key" && action != "reset-limit-key" && action != "models-key" && action != "aliases-key" && action != "accounts-key" && action != "mcp-key" && action != "quotas-key" && action != "kinds-key" && action != "concurrency-key" && action != "sessions-key" && action != "skydive-key" && action != "tier-key" && action != "efforts-key" && action != "routing-key" && action != "redact-key" && action != "access-key" && action != "issuer-key" && action != "admin-key" && action != "memory-key" && action != "library-key" && action != "usage-key" && action != "move-key" {
+		if defaultKey && action != "group-key" && action != "remove-key" && action != "rename-key" && action != "icon-key" && action != "limit-key" && action != "reset-limit-key" && action != "models-key" && action != "aliases-key" && action != "accounts-key" && action != "mcp-key" && action != "quotas-key" && action != "kinds-key" && action != "concurrency-key" && action != "sessions-key" && action != "skydive-key" && action != "tier-key" && action != "efforts-key" && action != "routing-key" && action != "redact-key" && action != "access-key" && action != "issuer-key" && action != "admin-key" && action != "memory-key" && action != "library-key" && action != "usage-key" && action != "move-key" {
 			mirror = &keys[i]
 		}
 	}
@@ -1231,11 +1247,20 @@ func On(id string) bool {
 			return err == nil
 		}
 	}
+	k, ok := unmovedLANKey(keys)
+	return ok && k.ID == id
+}
+
+// unmovedLANKey is the sharing key of an older magpie's Settings while it
+// isn't written to the store: a read-only config directory may prevent the
+// first write. Never after either durable marker exists (LANKeyID, a
+// sharing key among keys), nor a revoked mirror.
+func unmovedLANKey(keys []Key) (Key, bool) {
 	s := settings.Load()
-	if s.LAN && s.LANKeyID == "" && s.LANKey != "" && !strings.HasPrefix(s.LANKey, revokedLANPrefix) && !slices.ContainsFunc(keys, func(k Key) bool { return k.LAN }) {
-		return legacyLANKey(s.LANKey).ID == id
+	if !s.LAN || s.LANKeyID != "" || s.LANKey == "" || strings.HasPrefix(s.LANKey, revokedLANPrefix) || slices.ContainsFunc(keys, func(k Key) bool { return k.LAN }) {
+		return Key{}, false
 	}
-	return false
+	return legacyLANKey(s.LANKey), true
 }
 
 func legacyLANKey(secret string) Key {
@@ -1335,6 +1360,7 @@ func configureLAN(on, rotate bool) error {
 				keys = append(keys, Key{ID: id, Name: "Magpie", LAN: true})
 				i = len(keys) - 1
 			}
+			endIssued(keys, keys[i])
 			keys[i].Secret = Prefix + token
 			if err := save(keys); err != nil {
 				return err

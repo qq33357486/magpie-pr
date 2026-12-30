@@ -148,7 +148,7 @@ function routingPage(part) {
   const hubSub = el("small"), chip = el("i");
   hub.append(logo, el("b", "", "magpie"), hubSub, chip);
   const list = el("ol", "rt-accts");
-  const listHold = { key: "", hs: [], t: 0, f: 0, on: false, ways: "", wayAt: 0, go: 0 }; // its room held (holdList)
+  const listHold = { key: "", hs: [], t: 0, f: 0, on: false, ways: "", wayAt: 0, go: 0, low: null }; // its room held (holdList)
   // the magpies fly over the nodes, the wires run under them
   const sky = document.createElementNS(NS, "svg");
   sky.setAttribute("class", "rt-sky");
@@ -270,6 +270,7 @@ function routingPage(part) {
     groupBar.append(b);
     return b;
   });
+  groupBar.hidden = true; // no words on them till the first requests come: renderHist shows it
   const actHead = el("div", "row-head"), actNote = el("span", "note");
   const acts = el("div", "list rt-acts");
   const actLabel = el("span", "label");
@@ -853,7 +854,7 @@ function routingPage(part) {
   const quota = (w, used, left, vars, model = "") => w.balance != null ? t(left, { n: balText(w), ...vars }) + lapses(w)
     : (w.usedWindow ? usedShort(w, model) + " " : "") + (w.limit > 0 ? quotaCount(w) + " · " : "") + t(quotaLeft ? left : used, { n: pct(share(w)), ...vars });
   const fill = (w) => Math.max(0, Math.min(100, share(w))) + "%";
-  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", plugin_runtime: "Bun not ready", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
+  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", plugin_runtime: "Bun not ready", plugin_unsafe: "plugin update needed", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
   // a refusal the vendor called a rate limit, resting as out of quota
   // until the time it named (Rest.Rate), says rate limited: WorkBuddy's
   // per-model "频率限制" read as the account's quota used up, its credits
@@ -2442,6 +2443,10 @@ function routingPage(part) {
       return r.tries[i + 1]
         ? t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
         : t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor, and {agent} gets the local capacity error. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
+    if (tr.fail === "plugin_unsafe")
+      return r.tries[i + 1]
+        ? t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and it moves to the next candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
+        : t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and {agent} gets the error. Update the plugin on the Plugins page if magpie hasn't yet. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
     if (tr.fail === "plugin_runtime")
       return r.tries[i + 1]
         ? t("{who}: Bun, which magpie's plugins run on, isn't on this computer yet, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
@@ -2561,7 +2566,7 @@ function routingPage(part) {
   const isOpen = (k, dflt) => keysShut.has(k) ? false : keysOpen.has(k) ? true : dflt;
   function keepOpen(k, open) {
     // the reader's own fold: the list's held room goes (holdList)
-    listHold.hs = [];
+    listHold.hs = []; listHold.low = null;
     list.style.minHeight = "";
     if (open) { keysOpen.add(k); keysShut.delete(k); } else { keysOpen.delete(k); keysShut.add(k); }
     keepFolds();
@@ -2677,6 +2682,7 @@ function routingPage(part) {
   const playing = new Map(); // the routes being played → the gen playing each
   let rp = null;            // a replay playing: see replay
   let day = "", days = [], past = [], pastCut = false; // a kept day looked at ("" for live), the days kept, its routes
+  let opened = 0; // the request another page opened here (openRoute) before the trace had it
   let tallies = null; // today's counts per account or key, from the history read (#3351); live only
   // the providers there are now, by their ids and the ids they had before
   // a rename, from the same read; null when it didn't say
@@ -3391,22 +3397,9 @@ function routingPage(part) {
     } else if (p && w.kind === "key") i = keyRank(p, w.id);
     return i >= 0 ? i : (p ? 1000 : 0) + (w.rank || 0);
   }
-  // keyRank is where a key is in its provider's list, by an index made
-  // once for the list: a sort of a route's hundreds of keys asked it for
-  // each comparison, and each looked through every key (#3164). An index
-  // the list has moved under (a drag reorders it in place) is made again.
-  const keyRanks = new WeakMap(); // keyList → { n, at: key id → place }
-  function keyRank(p, id) {
-    const ks = p.keyList || [], pre = p.id + "#";
-    if (!id.startsWith(pre)) return -1;
-    const kid = id.slice(pre.length);
-    let x = keyRanks.get(ks), i = x?.n === ks.length ? x.at.get(kid) : undefined;
-    if (!x || x.n !== ks.length || (i !== undefined && ks[i]?.id !== kid)) {
-      keyRanks.set(ks, x = { n: ks.length, at: new Map(ks.map((k, j) => [k.id, j])) });
-      i = x.at.get(kid);
-    }
-    return i ?? -1;
-  }
+  // keyRank is where a key is in its provider's list: asked for by each
+  // comparison of a sort of a route's hundreds of keys (keyPlace, #3164)
+  function keyRank(p, id) { return id.startsWith(p.id + "#") ? keyPlace(p, id.slice(p.id.length + 1)) : -1; }
 
   // seated: a route's accounts and keys each in a place of its own, not in
   // the order routing weighed them this time — the group's members in the
@@ -3988,10 +3981,22 @@ function routingPage(part) {
     if (!shown()) return;
     const rs = staged();
     if (!rs.length) return;
+    // A name is looked for among all its provider's keys, and the requests
+    // on the stage mostly have the same seats: asked once a seat, not once
+    // a request, or fifteen requests over 800 keys take five million steps
+    // a poll
+    const names = new Map();
+    const named = (w) => {
+      const was = names.get(w.id);
+      if (was && was.w.kind === w.kind && was.w.provider === w.provider && was.w.who === w.who && was.w.name === w.name) return was.name;
+      const name = who(w);
+      names.set(w.id, { w, name });
+      return name;
+    };
     const from = () => [cur, pinned, day, rp, purpose.join(), document.documentElement.lang, ...rs,
-      ...rs.flatMap((r) => [...r.order, ...(r.left || [])].map(who))];
-    const now = from(), same = now.length === builtFrom.length && now.every((x, i) => x === builtFrom[i]);
-    if (force === "back" ? !same : force) steady(() => rebuild(rs, true));
+      ...rs.flatMap((r) => [...r.order, ...(r.left || [])].map(named))];
+    const same = () => { const now = from(); return now.length === builtFrom.length && now.every((x, i) => x === builtFrom[i]); };
+    if (force === "back" ? !same() : force) steady(() => rebuild(rs, true));
     else rebuild(rs, false);
     builtFrom = from(); // as built: rebuild takes cur from the routes
   }
@@ -4401,8 +4406,8 @@ function routingPage(part) {
     // a route gone from the stage took its rows with it: the list keeps its
     // room, read with the rows just read, before anything is moved (once
     // what it reads is there: storyW is declared further down)
-    const room = [listHold.key, listHold.hs];
-    if (listHold.on) holdList();
+    const room = [listHold.key, listHold.hs, listHold.low];
+    if (listHold.on) holdList(true);
     // each slides from there by its transform's transition (routing.css),
     // which says how far it has come (slid) without the page being laid
     // out to read it. A slide made with li.animate() instead painted the
@@ -4479,7 +4484,7 @@ function routingPage(part) {
     // reads them once the stage's width is known, which a trace
     // answering late, on a loaded machine, lets come first)
     if (again) {
-      listHold.hs = listHold.key === m.room[0] ? m.room[1] : [];
+      [listHold.hs, listHold.low] = listHold.key === m.room[0] ? m.room.slice(1) : [[], null];
       list.style.minHeight = "";
       steady(() => rebuild(m.rs, false));
       render();
@@ -5055,7 +5060,7 @@ function routingPage(part) {
     // its bar, and what the one picked did on a line under that, shown
     // while folded (open, that one's own row says it). A group in the
     // group heading them (no lines of its own) says it all in one.
-    const together = (f, ms, sum) => {
+    const together = (f, ms, sum, most = Infinity) => {
       const has = (m, c) => m.li.classList.contains(c);
       const on = ms.find((m) => has(m, "now")) || ms.find((m) => has(m, "on")), resting = ms.filter((m) => has(m, "rest")).length;
       const held = ms.filter((m) => !has(m, "rest") && has(m, "left")).length; // at a cap, or used up (#2129)
@@ -5063,7 +5068,7 @@ function routingPage(part) {
       // a fold's head says how many it has: "4 available" beside "4
       // accounts" says it again, so it counts them only when some can't
       // take requests
-      if (resting + held < ms.length && (!f.wn || resting + held)) counts.push(t("{n} available", { n: ms.length - resting - held }));
+      if (resting + held < ms.length && (!f.wn || resting + held)) counts.push(t("{n} available", { n: Math.min(ms.length - resting - held, most) }));
       if (resting) counts.push(t("{n} resting", { n: resting }));
       if (held) counts.push(t("{n} held", { n: held }));
       const did = on ? on.pick?.textContent || (f.wn ? "" : on.st.textContent) : "";
@@ -5113,13 +5118,35 @@ function routingPage(part) {
       f.li.classList.toggle("rest", all);
       f.wire.classList.toggle("rest", all);
     }
+    // onUnder: a group's members on under a heading, its own or a group's
+    // in it, as the head counts them. The rows are keys and accounts, so a
+    // member with several has several: one group read "26 on" in the head
+    // and "43 on" on its heading (#11825)
+    const onUnder = (key) => {
+      const own = key.startsWith("\u0002"), way = own ? key.split(">")[0] : "", sub = own ? key.slice(way.length + 1) : key;
+      const g = rs.findLast((x) => !own || wayOf(x) === way)?.group, via = g?.via || [];
+      return (g?.members || []).filter((_, i) => !sub || via[i] === sub || via[i]?.startsWith(sub + ">"));
+    };
+    // asMembers: of ms, as many rows of a model as members are of it: the
+    // one answering first, then those that can, then what holds the rest
+    const asMembers = (ms, on) => {
+      const has = (m, c) => m.li.classList.contains(c), left = new Map();
+      const rank = (m) => has(m, "now") ? 0 : has(m, "on") ? 1 : has(m, "rest") ? 4 : has(m, "left") ? 3 : 2;
+      return [...ms].sort((a, b) => rank(a) - rank(b)).filter((m) => {
+        const k = m.w.provider + "/" + m.w.model;
+        const n = left.get(k) ?? (on.filter((id) => id === k || id.startsWith(k + ":") || id.startsWith(k + "#")).length || 1);
+        left.set(k, n - 1);
+        return n > 0;
+      });
+    };
     // a group in the group lights while one it routes to answers; folded,
     // it tells of them together, as a fold does
     for (const s of subs.values()) {
       const ms = [...rows.values()].filter((row) => row.up === s.key || row.up?.startsWith(s.key + ">"));
       if (!s.open) {
-        setText(s.n, t(ms.length === 1 ? "one on" : "{n} on", { n: ms.length }));
-        const all = together(s, ms);
+        const on = onUnder(s.key), n = on.length || ms.length;
+        setText(s.n, t(n === 1 ? "one on" : "{n} on", { n }));
+        const all = together(s, n < ms.length ? asMembers(ms, on) : ms, null, n);
         s.li.classList.toggle("rest", all);
         continue;
       }
@@ -5179,17 +5206,18 @@ function routingPage(part) {
   // rebuild puts the rows in, where they are read anyway (read in the next
   // frame instead, WebKit painted the list shrunk for a frame first), and
   // in the frame after a render, whose lines change the cards' heights
-  function holdList() {
+  function holdList(now) {
     clearTimeout(listHold.t);
     listHold.f = 0;
     if (!list.isConnected || !list.offsetParent) return;
     if (!cur || rp || day || win || !storyW) {
       if (list.style.minHeight) list.style.minHeight = "";
-      listHold.hs = [];
+      listHold.hs = []; listHold.low = null;
+      if (midUp(0) && now !== true) layout();
       return;
     }
     const key = JSON.stringify([storyW, document.documentElement.lang, openTo]);
-    if (key !== listHold.key) { listHold.key = key; listHold.hs = []; }
+    if (key !== listHold.key) { listHold.key = key; listHold.hs = []; listHold.low = null; }
     const last = list.lastElementChild, own = last ? last.offsetTop + last.offsetHeight : 0;
     const at = performance.now();
     // the routes on the stage, and since when they are these
@@ -5200,12 +5228,40 @@ function routingPage(part) {
     // one now is let go after it, so it need not be kept
     const hs = listHold.hs = quiet ? [] : listHold.hs.filter((h) => h[0] > own && at - h[1] < MODE_HELD);
     hs.push([own, at]);
-    const min = hs[0][0] > own + .5 ? hs[0][0] + "px" : "";
-    if (quiet && parseFloat(list.style.minHeight) > own + .5) letRoomGo(own);
+    // magpie and the agents stand in the middle of that height. Taller than
+    // the window (several routes' open lists gone to a card or two) it left
+    // them off screen, and only blank with their wires running out of it in
+    // sight (#11825): they stand in the middle of what of it the window
+    // shows then, and stay there as long as the room is held, so that a
+    // route back on the stage doesn't send them down again
+    const tall = hs[0][0], mid = Math.max(own, Math.min(tall, viewH ? viewH - listAt : tall));
+    if (mid < tall) listHold.low = { h: Math.min(mid, listHold.low?.h ?? mid), at };
+    else if (listHold.low && at - listHold.low.at >= MODE_HELD) listHold.low = null;
+    const min = tall > own + .5 ? tall + "px" : "", go = quiet && parseFloat(list.style.minHeight) > own + .5;
+    // (while the room slides shut they come along with it)
+    const moved = (go || !listHold.go) && midUp(listHold.low ? tall - listHold.low.h : 0, tall, go);
+    if (go) letRoomGo(own);
     else if (list.style.minHeight !== min && !listHold.go) list.style.minHeight = min;
     // let go when it lapses or the routes stay, even if nothing is drawn
     // until then
-    if (min) listHold.t = setTimeout(holdList, Math.min(hs[0][1] + MODE_HELD, listHold.wayAt + ROOM_QUIET) - at + 50);
+    const till = Math.min(min ? Math.min(hs[0][1] + MODE_HELD, listHold.wayAt + ROOM_QUIET) : Infinity, listHold.low ? listHold.low.at + MODE_HELD : Infinity);
+    if (till < Infinity) listHold.t = setTimeout(holdList, till - at + 50);
+    if (moved && now !== true) layout();
+  }
+  // midUp: magpie and the agents over px higher than the middle of a stage
+  // tall high, by half of it each as they are centred, none out of its top;
+  // says whether one moved. Under each other (a narrow window) they are over
+  // the list, and stay. slide: with the room as it is let go (letRoomGo)
+  function midUp(over, tall, slide) {
+    const under = list.offsetTop >= hub.offsetTop + hub.offsetHeight;
+    const ups = [srcs, hub].map((e) => over > 0 && !under ? Math.max(0, Math.min(over, tall - e.offsetHeight)) / 2 : 0);
+    let moved = false;
+    [srcs, hub].forEach((e, i) => {
+      if (slide) e.style.transition = ROOM_GO.replace("min-height", "top");
+      const top = ups[i] > .5 ? -ups[i] + "px" : "";
+      if (e.style.top !== top) { e.style.top = top; moved = true; }
+    });
+    return moved;
   }
   const ROOM_QUIET = 8e3;
   // letRoomGo: the list's held room slides shut to the list as it is,
@@ -5213,15 +5269,17 @@ function routingPage(part) {
   function letRoomGo(own) {
     clearTimeout(listHold.go);
     listHold.go = 0;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { list.style.minHeight = ""; return; }
-    list.style.transition = "min-height .24s cubic-bezier(.23, 1, .32, 1)";
-    list.style.minHeight = own + "px";
-    listHold.go = setTimeout(() => {
+    const done = () => {
       listHold.go = 0;
-      list.style.transition = "";
+      for (const e of [list, srcs, hub]) e.style.transition = "";
       list.style.minHeight = "";
-    }, 260);
+    };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { done(); return; }
+    list.style.transition = ROOM_GO;
+    list.style.minHeight = own + "px";
+    listHold.go = setTimeout(() => { done(); holdList(); }, 260);
   }
+  const ROOM_GO = "min-height .24s cubic-bezier(.23, 1, .32, 1)";
   // the room held for lines gone, given back together once no line has
   // moved for HOLD ms and no request is under way: one slide when the
   // requests stop, none while they come. A pause between an agent's
@@ -5948,13 +6006,16 @@ function routingPage(part) {
     day = routes.has(id) ? "" : r.time.slice(0, 10);
     if (day) {
       await loadDays(day);
-      if (!past.some((x) => x.id === id)) past.push(r);
+      // the trace may have come meanwhile, with this one in it
+      if (routes.has(id)) { r = routes.get(id); day = ""; past = []; }
+      else if (!past.some((x) => x.id === id)) past.push(r);
     }
     if (!matchesPurpose(r)) purpose = [];
     offline("");
     window.show("routing");
     if (o.context) ctxFor = r.id;
     pick(r);
+    opened = day ? r.id : 0;
   };
 
   // a Claude Code subagent's turn, Desktop's or a terminal's, names no kind
@@ -8110,12 +8171,19 @@ function routingPage(part) {
   // out, the newest went without, and with requests coming every 90ms
   // the magpies looked to vanish at random (unscientific-9 on Discord).
   // One flying off has let go: it isn't counted.
-  const ALOFT = 8, SCROLLED = 300;
+  const ALOFT = 8, STAGE = 24, SCROLLED = 300;
   const aloft = new Set(); // the magpies carrying, the oldest first
+  const leaving = new Set();
   function bird(kind) {
     if (!shown()) return null;
     for (const b of aloft) if (!b.isConnected) aloft.delete(b);
     if (aloft.size >= ALOFT) away(aloft.values().next().value, true);
+    // A burst can fill the stage before the oldest fade's timer runs.
+    if (aloft.size + leaving.size >= STAGE) {
+      const old = leaving.values().next().value;
+      leaving.delete(old);
+      old.remove();
+    }
     const g = document.createElementNS(NS, "g");
     // with motion reduced the magpie doesn't fly or beat its wings: it fades
     // in where the dot is put and fades out (routing.css .calm)
@@ -8145,13 +8213,15 @@ function routingPage(part) {
     if (!b || b._off) return; // on its way already
     b._off = true;
     aloft.delete(b);
+    if (!b.isConnected) return;
+    leaving.add(b);
     // a calm one has been put down, not flown: it stays a while to be seen
     // one not kept is away at once: with its class a frame late, a frame
     // could show more than ALOFT carrying, the ones let go among them
     const wait = b.classList.contains("calm") && !now ? 700 : 0;
     if (wait) setTimeout(() => b.classList.add("away"), wait);
     else b.classList.add("away");
-    setTimeout(() => b.remove(), wait + 450);
+    setTimeout(() => { leaving.delete(b); b.remove(); }, wait + 450);
   }
   // coin: what a route of a routing group saved, floating up from its
   // agent as the answer comes home (the owner, 12-04: 一旦检测到这个路由行为
@@ -8348,6 +8418,7 @@ function routingPage(part) {
   // clears up after itself
   function stopPlays() {
     gen++; flying.clear(); holds.clear(); rests.clear(); playing.clear();
+    aloft.clear(); leaving.clear();
     for (const p of sky.querySelectorAll(".pkt, .rt-flier, .rt-coin")) p.remove();
     wake();
   }
@@ -8805,6 +8876,15 @@ function routingPage(part) {
         fresh = fresh.filter((id) => routes.has(id));
         if (moved.some((id) => routes.has(id))) numbers = false;
         if (routes.size !== had) numbers = false; // one gone: the list is another
+        // one opened from another page before this trace was read stands
+        // among its day's: the trace has it, so it stands among the live ones
+        // (the newest offered "Back to live", #5048)
+        if (opened && day && pinned?.id === opened && routes.has(opened)) {
+          day = ""; past = [];
+          pinned = opened === newest()?.id ? null : routes.get(opened);
+          numbers = false; // the list is another
+        }
+        opened = 0;
         const back = caught;
         caught = false;
         loaded = true;
@@ -14573,6 +14653,7 @@ function routingPage(part) {
       // its box
       const smart = el("button", "text rt-gsmartbtn rt-gsmartedit");
       smart.type = "button";
+      smart.dataset.scrollEndsClear = "";
       smart.append(svg(SPARK, 13, 1.4), el("span", "", t("Smart edit")));
       smart.title = t("Say what to change and magpie drafts it from your models");
       smart.setAttribute("aria-label", t("Smart edit"));
@@ -14581,6 +14662,7 @@ function routingPage(part) {
       // History: the versions kept, to compare and go back to
       const hist = el("button", "text rt-gsmartbtn rt-ghistbtn");
       hist.type = "button";
+      hist.dataset.scrollEndsClear = "";
       hist.append(svg(HIST_ICON, 13, 1.4), el("span", "", t("History")));
       hist.title = t("Each version of {name} saved, to compare and go back to", { name: g.name });
       hist.onclick = (e) => { e.stopPropagation(); openHistory(g); };

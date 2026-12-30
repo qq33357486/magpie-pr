@@ -732,6 +732,18 @@ at a URL on the gateway kept for an hour (the same key reads it), a video at
 (provider/model, one of those the tool's schema lists, for `magpie tool`
 `--model`). Left out, the one in Settings is used. One that isn't listed, or
 that a gateway key may not use, is refused with the models that may be used.
+`generate_video`'s `vendor_params` is an object of the model vendor's own
+fields, sent as they are: `{"aspect_ratio": "9:16"}` for a relay's model that
+takes no `size` (`magpie tool generate_video "a kite" --vendor-params
+'{"aspect_ratio": "9:16"}'`). No `size` is sent unless one is given.
+`generate_image` takes the same, for what its other arguments don't cover:
+`{"negative_prompt": "text", "seed": 42}`, or `{"output_format": "gif",
+"frame_count": 9}` for a model that draws GIFs. The images API
+(`/v1/images/generations`, `/v1/images/edits`) sends such fields on too. A
+GPT Image or DALL·E model gets only those OpenAI documents, a model on
+Alibaba Cloud's own API `negative_prompt`, `prompt_extend`, `seed` and
+`watermark`, one on OpenRouter those of its Image API; a ChatGPT account,
+Copilot, Grok, Gemini, ModelScope and a model that draws in chat get none.
 
 Magpie Image Recognition (*Library → MCP → Discover*, or
 `/mcp/magpie/vision` as an HTTP MCP server) has `read_video` beside
@@ -2952,8 +2964,11 @@ each of these groups ordered by the share used.
   plan, or whose model costs nothing there, go first, the one whose free
   quota is lost soonest first: at its next reset, or when its credits
   expire if sooner. For an account that also has weekly or monthly quota,
-  its 5-hour reset doesn't count. A paid one takes requests only when no
-  free one has quota left, the paid as Quota first orders them. An image,
+  its 5-hour reset doesn't count. A model that costs nothing goes by its
+  own free tokens' reset where the account's card tells one (WorkBuddy
+  AI's 24-hour tokens), not by the plan's credits. A paid one takes
+  requests only when no free one has quota left, the paid as Quota first
+  orders them. An image,
   video, speech, transcription, embedding or rerank model counts as free
   only where its provider or you say so: a public list's price of 0 is as
   often one it lacks.
@@ -3178,6 +3193,13 @@ With either of those ticked, *Switch Codex's account automatically* or
 auto-switch <codex|claude> off`) turns magpie's own move off: the agent
 stays on the account you sign it in to, even once that is used up, till
 you pick another (xiaoyumuxi on Discord). It is on till you turn it off.
+Under it, once there are two accounts to move to, *Next account* says
+which it goes to: *In order*, the next in the list, or *Soonest weekly
+reset*, the one with room whose weekly allowance resets soonest, as what
+that one has left is lost first (`magpie accounts auto-switch
+<codex|claude> soonest`, `in-order` for the list again; nidhogg1024 on
+X). An account whose 5 hours are used up, or that is past the limit you
+set it, is passed over either way.
 
 Pi's own ChatGPT login (its `openai-codex` entry in `auth.json` under
 `PI_CODING_AGENT_DIR`, else `~/.pi/agent`) can be signed in to a saved
@@ -3835,8 +3857,10 @@ there. It prints the file and the runtime's numbers the gateway sends in
 `X-Magpie-Heap-Stats`: the process, `HeapAlloc` (and what is live after the
 collection), `HeapInuse`, `HeapSys`, `StackSys`, `Sys` (all Go took from
 the system; a footprint far above it is outside Go, such as the webview),
-`NumGC` and the goroutine count. The route answers only a program on this
-computer calling it as `localhost` or a loopback address: another machine,
+`samples` (the stacks Go keeps to write this profile; it samples once in
+1 MB, at most 20 frames a stack), `NumGC` and the goroutine count. The
+route answers only a program on this computer calling it as `localhost` or
+a loopback address: another machine,
 a proxy's or tunnel's client, any request with a browser's marks (an
 Origin, listed or not, `null`, `Sec-Fetch-*`, a `Mozilla/` user agent) and
 any other `Host` are refused 403, with a gateway key too. With
@@ -3983,7 +4007,8 @@ computer too: a request without a key is refused 401 even on loopback, a
 browser page or app the gateway otherwise lets in there (Origin `null`, an
 app's scheme, a `*.localhost` page) included; a read-only key 403
 `gateway_key_read_only`; a key held to a budget, models or accounts 403
-`gateway_key_held`, whether or not it is told quotas. The account is
+`gateway_key_held`, whether or not it is told quotas, and so is a
+short-lived key, held to anything or not. The account is
 always named (400 without `user`). A second ask for the same account
 while one is out is answered 409. Another magpie's Codex card uses this,
 and so can an app reading `/v1/magpie/quotas/cards`, such as a DSH
@@ -4002,8 +4027,8 @@ with `why` `container`, `package` (with `manager` and `command`),
 automatic updates off here, or a build that isn't a release, nothing is
 asked. Like the Codex reset, it takes an enabled gateway key with full
 access, from this computer too, and never answers a browser page: a
-read-only key is refused 403 `gateway_key_read_only` and a held key 403
-`gateway_key_held`.
+read-only key is refused 403 `gateway_key_read_only`, and a held or a
+short-lived key 403 `gateway_key_held`.
 
 A Remote magpie can also be pushed its update from here, for a computer
 whose own link to GitHub is poor: a saved Remote magpie's editor shows
@@ -4865,13 +4890,23 @@ release with `gh release edit` while the release is among the newest 100
 (about a day of releases); the feed's ledger reads them every quarter
 hour. A release is never marked prerelease for this.
 
-From source:
+### From source
+
+With Go and git:
 
 ```sh
-go install github.com/yetone/magpie@latest
+git clone --depth 1 https://github.com/yetone/magpie
+cd magpie
+make install          # the desktop app, into $GOBIN or $(go env GOPATH)/bin
 ```
 
-or build locally:
+Without make, as on Windows, run `go install -tags production .` in the
+clone. `go install github.com/yetone/magpie@latest` doesn't work: Go installs
+no program by its address when its `go.mod` replaces modules, and magpie's
+replaces some with its own copies in `third_party/`. A build from source
+doesn't update itself: `git pull`, then install again.
+
+To build in the clone without installing:
 
 ```sh
 make build            # ./magpie with the desktop app (needs cgo + the platform webview)
@@ -5691,7 +5726,12 @@ page goes with all its versions, sealed with the passphrase:
 
 - A page's data, comments, permissions and shared link stay on their own
   machine, and so does a version with more than 32 MiB of new files. The
-  status names the pages whose newest version is one of those.
+  status names the pages whose newest version is one of those. **Largest page
+  to sync** in the sync's section raises that to 128 MB, 512 MB or 1 GB for
+  the pages of this machine (`magpie webdav page-size 32|128|512|1024`, the
+  same for `s3`, `azure`, `drive` and `github`). Such a version goes in parts
+  of 8 MiB, over several syncs if it has to, and the other machines take it
+  whatever they are set to, from a magpie that knows of parts on.
 - A page deleted on one machine is deleted on the others. Where it has data,
   comments or a shared link, it is archived instead.
 - When two machines change the same page before they sync, both pages are kept:
@@ -5808,13 +5848,14 @@ For GitHub:
 
 ## OTLP export
 
-Settings → Observability can export gateway request metadata over OTLP/HTTP
-(JSON). Export is off by default. Set the collector's base URL and optional
-headers, then enable **OTLP export**. **Export metrics** is separately off by
-default; enable it for a collector that accepts duration and token histograms.
-No restart is needed for saved settings. The export is the built-in plugin
-`otel` (Observability in Plugins › Built-in), which stays on while settings
-or the environment say to export.
+Settings → Observability can export gateway request metadata over OTLP/HTTP,
+as JSON, or as Protobuf to a collector that answers JSON with 415 (Phoenix):
+magpie changes over by itself. Export is off by default. Set the collector's
+base URL and optional headers, then enable **OTLP export**. **Export metrics**
+is separately off by default; enable it for a collector that accepts duration
+and token histograms. No restart is needed for saved settings. The export is
+the built-in plugin `otel` (Observability in Plugins › Built-in), which stays
+on while settings or the environment say to export.
 
 For `magpie serve`, environment variables override the saved preferences:
 
@@ -5858,9 +5899,10 @@ MAGPIE_OTEL_ENABLED=true MAGPIE_OTEL_ENDPOINT=http://localhost:4318 magpie serve
   exports (the app, or `magpie serve`), so restart it after changing them.
 
 For Langfuse, pick **Collector › Langfuse**, then the host (Cloud EU
-`https://cloud.langfuse.com`, Cloud US `https://us.cloud.langfuse.com`, or
-**Self-hosted** with your own address, which also takes another Langfuse
-Cloud region such as `https://jp.cloud.langfuse.com`) and the project's public
+`https://cloud.langfuse.com`, Cloud US `https://us.cloud.langfuse.com`, Cloud
+Japan `https://jp.cloud.langfuse.com`, or **Self-hosted** with your own
+address, which also takes any other Langfuse Cloud address, such as
+`https://hipaa.cloud.langfuse.com`) and the project's public
 and secret keys (Langfuse › Settings › API Keys). magpie saves them as the
 endpoint `<host>/api/public/otel` and the header
 `Authorization: Basic <base64(public-key:secret-key)>`, kept with the other
@@ -5879,7 +5921,14 @@ Traces include agent, provider, model, token counts (including cache and
 reasoning), HTTP status, timing, route ID, and the name of the gateway key the
 request came with (`magpie.gateway_key.name`, absent without a key; never the
 key's ID or secret). Attempts with the same route ID
-share a trace ID. Chat, Responses, Anthropic and Gemini gateway requests
+share a trace ID. With **Trace agent
+conversations** on, each span of a request also carries its conversation as
+`session.id`, so Phoenix's Sessions, Langfuse's and any backend that follows
+OpenTelemetry's name group a conversation's requests: the session ID the agent
+sends, or, for an agent that sends none (Antigravity's CLI), an ID magpie makes
+by hashing how the conversation opens, which holds none of its text. Without a
+session of its own, an SDK's or an unknown client's call and an agent's helper
+call (a title, a web search) have no `session.id`. Metrics never carry it. Chat, Responses, Anthropic and Gemini gateway requests
 also export a parent request span and child spans for every routing attempt,
 including unbilled failures, retries and fallbacks, so Langfuse can render a
 waterfall. A valid incoming W3C version-00 `traceparent` connects these spans
@@ -5906,7 +5955,8 @@ catalog prices are API-equivalent estimates, not subscription charges.
 
 Enable **Trace agent conversations** to instead export one trace per
 user interaction, grouping model calls and tool executions under an agent
-root. Conversation IDs group those traces into Langfuse sessions. Gateway traces
+root. Conversation IDs group those traces into sessions (`langfuse.session.id` and
+`session.id`). Gateway traces
 remain available until a visible local store covers that exact agent/session.
 For Codex and Pi, a readable session header establishes readiness without
 waiting for a model/tool span. The first request checks a header bounded to

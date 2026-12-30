@@ -406,7 +406,7 @@ body.panel .seg { display: none; }
 }
 .page-busy[hidden] { display: none; }
 .page-busy.in { opacity: 1; transition-duration: .2s, .15s, .15s, .12s; }
-.page-busy span { overflow: hidden; text-overflow: ellipsis; }
+.page-busy span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
 .page-busy-spin { width: 9px; height: 9px; flex: none; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: currentColor; animation: spin .8s linear infinite; }
 @media (hover: hover) and (pointer: fine) { .page-busy:hover { background: var(--pill-hover); color: var(--fg); } }
 .page-busy:active { transform: scale(.97); }
@@ -1240,7 +1240,7 @@ body.window .agent-fold-cap { padding: 10px 14px 3px; }
 .row-menu .rm-item:not(:disabled):is(:hover, :focus) { background: var(--pill); }
 .row-menu .rm-item:disabled, .row-menu .rm-item:disabled svg { color: var(--faint); }
 /* a long name (a plugin's, in its Remove) ends in an ellipsis on its one line */
-.row-menu .rm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-menu .rm-name { flex: 1; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .row-menu .rm-key { margin-left: 14px; font-size: 11px; color: var(--faint); }
 .row-menu [aria-checked="true"] > svg:last-child { margin-left: 14px; color: var(--fg); }
 .row-menu .rm-item.has-why { height: auto; max-width: 280px; padding: 6px 8px; align-items: flex-start; }
@@ -1354,13 +1354,14 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .qt-id .ic { width: 15px; height: 15px; flex: none; }
 .qt-id b { font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; }
 .qt .plan { display: block; margin: 2px 0 0 21px; font-size: 10.5px; color: var(--muted); text-transform: capitalize; white-space: nowrap; }
-.qt .qt-acct { min-width: 120px; max-width: 220px; color: var(--fg-2); }
+.qt .qt-acct { min-width: 120px; max-width: 240px; color: var(--fg-2); }
 .qt .subscription-account { margin: 0; font-size: 12px; }
 .qt .qt-acct .quota-of, .qt .qt-acct .quota-seat { color: var(--muted); }
 /* the name over its account, seat and shared keys, a line each with the
    cell's whole width (normalcoder_ on X: side by side, a long one was cut);
-   the eye stays on the first line */
-.qt .qt-acct .subscription-account { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; row-gap: 1px; }
+   the eye stays on the first line. The column is as wide as they need, up
+   to the cell's most: a narrow window's table scrolls instead (#11467) */
+.qt .qt-acct .subscription-account { width: max-content; min-width: 100%; max-width: 220px; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; row-gap: 1px; }
 .qt .qt-acct .subscription-account > * { grid-column: 1; }
 .qt .qt-acct .subscription-account > .acct-eye { grid-column: 2; grid-row: 1; }
 .qt-win { display: grid; gap: 4px; }
@@ -1924,6 +1925,8 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .row.us-bars > :is(.us-more, .us-unhide) { grid-column: 6; margin: 0; }
 /* where a pointer hovers, the actions show over the bar's end, as before */
 @media (hover: hover) { .row.us-bars > .us-more { grid-column: 3; justify-self: end; } }
+/* where a hidden row's Unhide has no column it is under the name (lineUpBars) */
+.us-under .row.us-bars > .us-unhide { grid-area: 2 / 2; justify-self: start; margin: -8px 0 0 -7px; }
 /* the rows under Other are indented: their name's column gives it back */
 .us-folded > .row.us-bars { --us-who: 168px; }
 /* a list with no room for a bar beside the name, and magpie web on a
@@ -2009,7 +2012,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* not the tile's label: .kpi span is its small capitals */
 .kpi small.parts > span { margin-top: 0; font: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
 .led-strip .led-jump { text-align: start; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
-.led-strip .led-jump.bad { color: var(--red); }
+.led-strip .led-jump.led-failed { color: var(--red); }
 .led-strip .led-jump:hover, .led-strip .led-jump.on { text-decoration-style: solid; }
 .led-strip .meter { height: var(--px5); margin-top: 8px; border-radius: 3px; background: var(--pill); overflow: hidden; }
 .led-strip .meter i { display: block; height: 100%; border-radius: 3px; background: var(--green); }
@@ -2302,7 +2305,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
    The name takes the ellipsis; the bolt keeps its place and the row its
    height */
 .led .led-fast { display: flex; align-items: center; gap: 3px; min-width: 0; }
-.led .led-fast > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.led .led-fast > :first-child { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .led:not(.tight) .led-fast-alt .fast-tag { display: none; }
 .led.tight th, .led.tight td { padding-left: 6px; padding-right: 6px; }
 .led.tighter .price-reference, .led.tight2 .lc-opt2 { display: none; }
@@ -2538,8 +2541,9 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
    widest (sessLineUp); the rows were a subgrid of the card once, the way
    Safari 16 crashed sizing (#3731, #3955) */
 .sess-bars { display: flex; flex-direction: column; gap: 1px; }
-.sess-bar { display: grid; grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) 4.2em; align-items: center; gap: 10px; height: 26px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; color: var(--fg-2); font: inherit; font-size: 12px; text-align: left; cursor: default; }
-.sess-bars.tools > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto) 2.8em; }
+.sess-bar { display: grid; grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto); align-items: center; gap: 10px; height: 26px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; color: var(--fg-2); font: inherit; font-size: 12px; text-align: left; cursor: default; }
+.sess-bars.no-cost > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto); }
+.sess-bars.tools > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto) var(--sb4, auto); }
 .sess-bars.fit > .sess-bar, .sess-skills.fit .line { width: max-content; }
 .sess-bar:not(.away):hover { background: var(--pill); }
 .sess-bar.on { background: var(--pill); color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
@@ -2547,8 +2551,8 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-bar .track { height: var(--px6); border-radius: 3px; background: var(--pill); overflow: hidden; }
 .sess-bar.on .track, .sess-bar:not(.away):hover .track { background: var(--card); }
 .sess-bar .track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); opacity: .75; }
-.sess-bar .v { font-variant-numeric: tabular-nums; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); }
-.sess-bar .c { font-variant-numeric: tabular-nums; color: var(--green); text-align: right; font-size: 11.5px; font-weight: calc(400 + var(--ui-shift, 0)); }
+.sess-bar .v { font-variant-numeric: tabular-nums; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); white-space: nowrap; }
+.sess-bar .c { font-variant-numeric: tabular-nums; color: var(--green); text-align: right; font-size: 11.5px; font-weight: calc(400 + var(--ui-shift, 0)); white-space: nowrap; }
 .sess-hours { display: grid; grid-template-columns: auto repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 10px; color: var(--muted); }
 .sess-hours i { height: 14px; border-radius: 2.5px; min-width: 0; }
 .sess-hours i:hover { outline: 1px solid var(--fg-2); outline-offset: -1px; }
@@ -2572,7 +2576,7 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-bar.tool .n span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .sess-bar.tool .track i { opacity: .85; }
 .sess-bar.tool .s { font-size: 11px; color: var(--muted); white-space: nowrap; }
-.sess-bar.tool .p { font-size: 11px; color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.sess-bar.tool .p { font-size: 11px; color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sess-card .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .sess-tools-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .sess-mix { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px; margin-top: 6px; }
@@ -3437,6 +3441,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* a gateway key: the copy right beside the masked key, the rest under
    its … (the owner: a copy out in the row's middle looked lost) */
 .gw-keys .acc > .plan + .copy { margin-left: -5px; }
+.gw-keys .acc > .ic { flex: none; width: 16px; height: 16px; }
 /* narrow, the masked key gives up its room before the key's name does.
    Not the Providers keys list's rules (.accts.keys): Limit and Models keep
    their room there while hidden, so a hover doesn't push the row about */
@@ -3914,7 +3919,7 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 @media (hover: hover) { #view-settings .update-auto-row .name .as-tip { display: inline-flex; } }
 .editor .accts .auto-switch :is(.sign-in-moves, .as-wait) { line-height: 1.5; color: var(--fg-2); }
 .editor .accts .auto-switch .as-keep { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--fg-2); }
-.editor .accts .auto-switch .keep-as { max-width: 240px; }
+.editor .accts .auto-switch :is(.keep-as, .next-by) { max-width: 240px; }
 .editor .accts .pi-pool .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .editor .accts .pi-pool .chip { height: 24px; padding: 0 9px; font-size: 11.5px; }
 .editor .accts .pi-pool .chip.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
@@ -4216,6 +4221,9 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 @supports not selector(:focus-visible) {
   .accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):not(.open):not(:focus) { padding: 0; box-shadow: none; background: none; }
 }
+/* opened or focused, one gets its edge outside the room it had: the row
+   isn't laid out again and the pill stays under the pointer (#11289) */
+.accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):is(.open, :focus-visible) { margin-inline: -7px; }
 .accts.keys .acc > .key-acts { flex: none; display: flex; align-items: center; gap: 9px; margin-left: auto; }
 /* grants of credit that expire, several on a key: the pill wraps at its
    amounts rather than run past the row */
@@ -5862,6 +5870,9 @@ textarea.words { height: auto; padding: 4px 9px; line-height: 1.45; resize: vert
 .row.pref .compact-at .segs { margin-left: 0; }
 .compact-held, .compact-own { font-size: 11.5px; user-select: text; -webkit-user-select: text; line-height: 1.4; color: var(--fg-2); margin-top: 6px; text-align: right; overflow-wrap: anywhere; }
 .compact-held button.text, .compact-own button.text { font-size: inherit; margin-left: 0.3em; }
+#codexAsyncRow .compact-own { text-align: left; }
+/* no taller than its line, or the wrapped words stand apart */
+.codex-async-at button.text { color: var(--fg); line-height: inherit; margin-block: calc(-3px - var(--trim, 0px)); }
 input.words.compact-num { flex: none; width: 76px; font-variant-numeric: tabular-nums; }
 /* an agent's sheet: its own Long conversations row stands for every
    agent's, which stays in Settings for when no agent holds it */
@@ -6061,7 +6072,8 @@ input.words.remote-key { width: 160px; }
 .warm-at.times > :not(.warm-times) { flex: none; }
 .warm-at .warm-times { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; min-width: 0; }
 .warm-at .warm-time { display: inline-flex; align-items: center; gap: 2px; }
-.bark-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; max-width: 100%; }
+.warm-at .warm-time.span { gap: 6px; color: var(--muted); }
+.bark-box { min-height: 27px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; max-width: 100%; }
 .bark-box input.words { width: 180px; }
 /* Settings in a narrow window: what doesn't fit beside a row's name goes on a
    line of its own under it, at the row's end, and the name stays whole, on
@@ -6281,6 +6293,18 @@ body.window.mac .modal-grip { top: calc(-1 * var(--grip-h)); }
 }
 .modal .editor.framed > .ehead, .modal .editor.framed > .bar { flex: none; min-height: 48px; margin: 0; padding: 0 18px; }
 .modal .editor.framed > .ehead { border-bottom: 1px solid var(--line-2); }
+/* a provider's head where it is narrow (jimlee0824v2 on X, a phone's
+   folded screen): its name and its switch are one line, its plan and its
+   site the next. On one line the plan wrapped word by word in what was left
+   of it and the switch ran off the side. The .grow between them breaks it. */
+@media (max-width: 640px) {
+  .editor.roomy:not(.lib-editor) > .ehead { flex-wrap: wrap; row-gap: 0; align-content: center; padding-block: 8px; }
+  .editor.roomy:not(.lib-editor) > .ehead > b { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+  .editor.roomy:not(.lib-editor) > .ehead > :is(.ic, .pswitch) { flex: none; }
+  .editor.roomy:not(.lib-editor) > .ehead > .grow { order: 1; flex: 1 0 100%; }
+  .editor.roomy:not(.lib-editor) > .ehead > :is(.note, .site) { order: 2; min-width: 0; }
+  .editor.roomy:not(.lib-editor) > .ehead > .note { flex: 1 1 0; }
+}
 .modal .editor.framed > .bar { border-top: 1px solid var(--line-2); }
 .modal .editor.framed > .editor-error { flex: none; padding: 8px 18px; border-top: 1px solid var(--line-2); }
 /* what's new after an update: each release's notes, one under another,
@@ -6346,7 +6370,7 @@ body.window.mac .modal-grip { top: calc(-1 * var(--grip-h)); }
 }
 .whatsnew .wn-pin.on > div { opacity: 1; visibility: visible; transition: opacity .15s ease; }
 .whatsnew .wn-pin-k { flex: none; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); }
-.whatsnew .wn-pin-a { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+.whatsnew .wn-pin-a { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
 .whatsnew .wn-pin-a::before { content: "\203A"; margin: 0 6px; }
 @container (min-width: 640px) {
   .modal .editor.whatsnew.wn-outlined { display: grid; grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -6363,7 +6387,7 @@ body.window.mac .modal-grip { top: calc(-1 * var(--grip-h)); }
   font-size: 12.5px; line-height: 1.4; color: var(--fg-2); text-align: left; transition: background-color .15s ease, color .15s ease;
 }
 .whatsnew .wn-toc-i.wn-toc-sub { padding-left: 20px; font-size: 12px; color: var(--muted); }
-.whatsnew .wn-toc-t { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.whatsnew .wn-toc-t { min-width: 0; flex: 1 1 auto; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .whatsnew .wn-toc-i .wn-n { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .whatsnew .wn-toc-i.wn-in { color: var(--fg); }
 .whatsnew .wn-toc-i.on { background: var(--pill); color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); }
@@ -6416,6 +6440,7 @@ body.panel .modal { padding: 16px 12px; }
   body.web .foot .status { min-width: 0; overflow-wrap: anywhere; }
   body.web .row-head { height: auto; min-height: 40px; flex-wrap: wrap; gap: 4px; }
   body.web .text, body.web .field, body.web .copy { min-height: 44px; }
+  body.web .codex-async-at button.text { margin-block: calc((1.4em - 44px) / 2); }
   body.web .wb-checkin .ci-days { min-height: 44px; }
   /* A choice of options is drawn at iOS's segmented height, 32px, and
      taken at a finger's 44: its options drawn 44px tall made every strip
@@ -7548,3 +7573,6 @@ html:not(.omarchy) body.linux .lib-subbar { background: var(--card-2); }
 .pii { filter: blur(2.2px); opacity: .5; user-select: none; }
 .masking .pii { animation: rtpii .35s ease-out backwards; }
 @keyframes rtpii { from { filter: blur(0); opacity: 1; } }
+
+/* a session's label, on its own page and in Usage's Sessions */
+.sm-label { display: inline-block; max-width: 160px; padding: 0 6px; border-radius: 4px; background: var(--pill); color: var(--fg-2); font-size: 10.5px; line-height: 16px; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }

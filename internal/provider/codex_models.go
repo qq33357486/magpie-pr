@@ -284,9 +284,11 @@ func codexAskPublished() string {
 // so tests can fake it.
 var codexCLIVersion = proc.Version
 
-// newerVersion is the later of two versions, a when b isn't one.
+// newerVersion is the later of two versions, a when b isn't one, or isn't
+// one of a release's shape: b may be what a request says of its client, and
+// what is kept of it goes in the headers of every request after it.
 func newerVersion(a, b string) string {
-	if b = claudeSemverRE.FindString(b); b != "" && (a == "" || compareClaudeVersion(b, a) > 0) {
+	if b = claudeSemverRE.FindString(b); codexReleaseRe.MatchString(b) && (a == "" || compareClaudeVersion(b, a) > 0) {
 		return b
 	}
 	return a
@@ -1196,6 +1198,30 @@ func CodexNativeCompact() func(slug string) int {
 	return func(slug string) int { return settings.AtPercent(cmp.Or(compactOf(&s, "codex", slug), typed), pct) }
 }
 
+// CodexNativeSizes puts the windows and thresholds the user set for the
+// ChatGPT account's own models on an entry of Codex's list: the gateway does
+// it to each entry it hands Codex, and the Agents page to the one it counts
+// Codex's compaction points from (agent.CodexAsyncPointsNow). cached is an
+// entry of Codex's own cache, which keeps what magpie handed Codex last and
+// takes the account's own window back when none is set.
+func CodexNativeSizes(cached bool) func(e map[string]any) {
+	window, capAt := CodexNativeWindow(cached), settings.Ref().ContextCap
+	compact := CodexNativeCompact()
+	return func(e map[string]any) {
+		slug, _ := e["slug"].(string)
+		base, _ := e["context_window"].(float64) // decoded backend or cache JSON
+		top, _ := e["max_context_window"].(float64)
+		if n, most, ok := window(slug, int(base), int(top)); ok {
+			codexcat.Window(e, n, most)
+		} else {
+			// none the user set: the longest context for every model
+			// holds (settings.ContextCap)
+			codexcat.Cap(e, capAt)
+		}
+		codexcat.Compacts(e, compact(slug), cached)
+	}
+}
+
 // codexWindowsTag is the windows and thresholds the user set on the codex
 // provider, for the ETag of Codex's list: setting one, or taking it away,
 // has Codex ask for the list again.
@@ -1386,6 +1412,7 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	// and one the user said serves Fast (#8107) is offered it, on the
 	// entry its vendor lists it under too
 	m.FastOffered = e.Group == "" && e.Provider != nil && FastOffered(*e.Provider, e.Model)
+	m.PersistentToo = e.Group == "" && persistentStandIn(*e.Provider, e.Model)
 	// another magpie offers the tiers its own Codex is offered on the
 	// model, and is sent the one Codex asks for as it is (#1234); a
 	// provider plugin, those it says its vendor serves the model at, and
@@ -1403,6 +1430,8 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 			}
 			fast = fast || CanFast(mb.Provider, mb.Model)
 			ultrafast = ultrafast || UltraOn(mb.Provider, mb.Model, ultra())
+			// an auto group of Copilot's Astra and another account's alone
+			m.PersistentToo = m.PersistentToo || persistentStandIn(mb.Provider, mb.Model)
 		}
 		// a group with another member that has a fast mode (an OpenAI or
 		// Anthropic key's, a relay's GPT, Cursor's, a plugin's) is offered

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -161,7 +162,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 	asked := strings.TrimSpace(r.URL.Query().Get("model"))
 	who := callerOf(r)
 	call := Call{Time: start, From: provider.Chat, To: provider.Chat, Agent: who.agent, Via: who.via, Model: asked, headers: headerLogOf(r.Context())}
-	usage.Saw(agentOf(r))
+	sawAgent(agentOf(r))
 	refuse := func(code int, msg string) {
 		call.Status, call.Error, call.Millis = code, msg, time.Since(start).Milliseconds()
 		writeError(w, provider.Chat, code, msg)
@@ -317,7 +318,11 @@ func realtimeMaskFor(r *http.Request, unmasked bool) (*realtimeMask, error) {
 	if err != nil || m == nil {
 		return nil, err
 	}
-	return &realtimeMask{ctx: ctx, m: m}, nil
+	rm := &realtimeMask{ctx: ctx, m: m}
+	if f, ok := m.(gwmw.Framer); ok {
+		rm.put = f.Frames()
+	}
+	return rm, nil
 }
 
 // relayRealtime answers the client's upgrade and passes frames between it
@@ -596,6 +601,7 @@ func (s *Server) dialRealtime(ctx context.Context, r *http.Request, p provider.P
 type realtimeMask struct {
 	ctx context.Context
 	m   gwmw.Masker
+	put func([]byte) []byte // the vendor's next frame, its values put back; nil for a Masker with no Framer
 }
 
 // out is a client's frame masked, or the error to hold it back for.
@@ -621,6 +627,9 @@ func (rm *realtimeMask) out(b []byte) ([]byte, error) {
 
 // in is a vendor's frame with the masked values back.
 func (rm *realtimeMask) in(b []byte) []byte {
+	if rm.put != nil {
+		return rm.put(b)
+	}
 	return []byte(rm.m.Restore(string(b), true))
 }
 
@@ -628,6 +637,18 @@ func (rm *realtimeMask) in(b []byte) []byte {
 // isn't masked (a run of base64 can look like a key) or read for values.
 func audioFrame(typ string) bool {
 	return typ == "input_audio_buffer.append" || strings.HasSuffix(typ, "input_audio.append") || strings.HasSuffix(typ, "audio.delta")
+}
+
+// eventFrame: a frame that says something, so is masked and read, rather
+// than one of bare sound: every text frame, and a binary one that holds an
+// object as text, which Gemini Live answers in and a vendor may take. It
+// need not be JSON magpie can read, since a vendor may be less strict.
+func eventFrame(typ websocket.MessageType, b []byte) bool {
+	if typ == websocket.MessageText {
+		return true
+	}
+	b = trimJSON(bytes.TrimPrefix(trimJSON(b), []byte("\ufeff")))
+	return len(b) > 0 && b[0] == '{' && utf8.Valid(b) && !bytes.ContainsFunc(b, func(r rune) bool { return r < ' ' && r != '\t' && r != '\n' && r != '\r' })
 }
 
 type realtimeSession struct {
@@ -732,6 +753,9 @@ func (rs *realtimeSession) pipe(ctx context.Context, client, up *websocket.Conn)
 		if errors.Is(held.err, errRealtimeNotJSON) {
 			status = http.StatusBadRequest
 		}
+		if errors.Is(held.err, errRealtimeMany) {
+			status = http.StatusRequestEntityTooLarge
+		}
 		code, reason = websocket.StatusPolicyViolation, trimReason(why)
 		if rs.heldBack != nil {
 			rs.heldBack.Store(true)
@@ -798,6 +822,10 @@ type realtimeHold struct {
 // be held.
 var errRealtimeNotJSON = errors.New("a gateway key held to some models sends JSON events only in a realtime session")
 
+// errRealtimeMany ends a held key's session: an event is taken apart to be
+// held, which costs many times its bytes when it is all tiny values.
+var errRealtimeMany = fmt.Errorf("a realtime event holds more than %d JSON values, over magpie's gateway limit", valuesMost)
+
 // out is a client's frame without the models its key may not use
 // (heldFrame), or the error to hold it back for. An event in a binary
 // frame is read as one in a text frame; any other is audio.
@@ -820,7 +848,7 @@ func (rh *realtimeHold) out(typ websocket.MessageType, b []byte) ([]byte, error)
 	switch {
 	case ok:
 		return kept, nil
-	case typ == websocket.MessageBinary, h.offOnly:
+	case !eventFrame(typ, b), h.offOnly:
 		return b, nil
 	}
 	return nil, errRealtimeNotJSON
@@ -847,6 +875,9 @@ func (rs *realtimeSession) copy(ctx context.Context, from, to *websocket.Conn, f
 		if err != nil {
 			return err
 		}
+		if fromClient && (rs.hold != nil || rs.levels != nil) && tooManyValues(b, valuesMost) != nil {
+			return realtimeHeld{errRealtimeMany}
+		}
 		if fromClient && rs.hold != nil {
 			if b, err = rs.hold.out(typ, b); err != nil {
 				return realtimeHeld{err}
@@ -855,7 +886,7 @@ func (rs *realtimeSession) copy(ctx context.Context, from, to *websocket.Conn, f
 		if fromClient && rs.levels != nil {
 			b = rs.levels(b)
 		}
-		if typ == websocket.MessageText {
+		if eventFrame(typ, b) {
 			kind := topGet(b, "type").String()
 			switch {
 			case audioFrame(kind):
