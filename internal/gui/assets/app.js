@@ -616,7 +616,7 @@ function renderAgents() {
     const wide = (f) => f.label === "model" || f.label === "large" || f.label === "executor" || f.label === "planner";
     // a field with nothing to pick and nothing set isn't drawn (#1499)
     const none = (f) => (f.key === "effort" || toggled(f) || f.label === "subagents" || f.label === "gateway" || f.label === SUB_EFFORT || f.label === SUB_MODEL || f.label === AUTO_MODE || f.label === ADVISOR || f.label === MEMORIES || f.label === COMPACT_MODEL || f.label === "sign-in" || f.key === "small" || asideAccount(a, f)) && !f.options.length && !f.value;
-    const shownFields = a.fields.filter((f) => !(subLine(a) && f.key.startsWith("subagent")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
+    const shownFields = a.fields.filter((f) => !f.wire && !(subLine(a) && f.key.startsWith("subagent")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
     const tiers = tierMenu(a);
     if (tiers) shownFields.push(tiers);
     const sorted = shownFields.sort((x, y) => wide(y) - wide(x) || extra(x) - extra(y));
@@ -689,7 +689,7 @@ function renderAgents() {
       };
     } else if (mode === "panel") {
       sum = el("span", "ag-sum");
-      const main = sorted.find((f) => !extra(f) && !f.menu && !effortOf(f));
+      const main = sorted.find((f) => !extra(f) && !f.menu && !effortOf(f)) || a.fields.find((f) => f.wire && f.value);
       const opt = main && optionFor(main, main.value);
       // the model in words, its logo coming in beside them on hover
       const v = el("span", "v" + (main?.value ? "" : " empty"));
@@ -1774,7 +1774,8 @@ function sheet(box, open, done) {
 
 // startField: the field an agent's model is picked in (#1582)
 function startField(a) {
-  return a.fields.find((f) => f.key === "model" && f.options.length) || connectField(a);
+  const f = a.fields.find((f) => f.key === "model" && f.options.length) || connectField(a);
+  return f?.wire ? null : f;
 }
 
 // startButton picks the model an agent starts on, from the row (#834)
@@ -2524,7 +2525,7 @@ function connectPanel(a, { fields, fieldBtn }) {
   // what a new session starts on: optional, the agent's own last pick
   // unset; Codex's is the very value its /model picks, so one choice
   // the model it starts on is on the row; what goes with it here
-  if (fields && !a.fields.every((f) => f.wire)) {
+  if (fields) {
     // each setting named, as the tray panel's opened rows name them
     for (const b of fields.querySelectorAll(":scope > .field")) {
       const f = a.fields.find((x) => x.key === b.dataset.key);
@@ -15879,6 +15880,7 @@ function renderQuotas(lazy) {
   // the cards a provider's spend (spendCards, page.js) too
   const cards = withSpendCards(quotas);
   $("#quotaHead").hidden = !!cards && !cards.length;
+  $("#usageYear")?.classList.toggle("with-quotas", !!cards?.length);
   const pick = $("#quotaMode");
   pick.hidden = !quotas?.some((q) => !q.error && q.windows?.length);
   if (!pick.hidden) {
@@ -17073,11 +17075,16 @@ function loadPanelUse(quiet = false) {
   panelUseFlight = flight;
   return flight;
 }
-// the tab is shown: what it has is drawn, and read again if it is old
+// the tab is shown: what it has is drawn, and read again if it is old, but
+// not while a read is out. That one is what it will draw: a total clicked in
+// the menu bar (panelUseFocus) reads at its period before this runs, a
+// microtask later, and a read asked for meanwhile is kept and went again for
+// the same once the first was in (#4717). Whatever changes what is read (a
+// period, a provider, a day) asks for its own read.
 function panelUseShown() {
   if (mode !== "panel" || panelTab !== "stats") return;
   renderPanelUse();
-  if (!panelUse || performance.now() - panelUseAt > 5e3) loadPanelUse().catch(() => {});
+  if (!panelUseFlight && (!panelUse || performance.now() - panelUseAt > 5e3)) loadPanelUse().catch(() => {});
 }
 if (mode === "panel") {
   // requests come while it is looked at
@@ -17138,7 +17145,7 @@ function renderPanelUse() {
   const none = l && !l.total && !l.day;
   // why calls may be missing, in plugins/usage/page.js's words once it has run
   const unread = l?.unread && (self.logUnread?.(l.unread) || "—");
-  const out = [bar, el("p", "usage-note", (unread && !none ? unread + " " : "") + t("Calls through magpie or not; local rejections excluded from totals."))];
+  const out = [self.panelYearCard?.() || "", bar, el("p", "usage-note", (unread && !none ? unread + " " : "") + t("Calls through magpie or not; local rejections excluded from totals."))];
   if (!l) {
     out.push(el("span", "skeleton pu-sk"), el("span", "skeleton pu-sk"));
   } else if (none) {
@@ -19176,7 +19183,7 @@ function chooseFont(key, value) {
   fontDrafts[key] = { value, revision };
   window.desktopFonts.apply(fontChoices(prefs));
   renderFonts(prefs);
-  return savePrefs({ ...prefsKeep(prefs), [key]: value }).finally(() => {
+  return savePrefs({}, { [key]: value }).finally(() => {
     if (fontDrafts[key]?.revision === revision) delete fontDrafts[key];
     window.desktopFonts.apply(fontChoices(prefs));
     renderFonts(prefs);
@@ -19483,7 +19490,7 @@ function renderProvPrefLinks() {
 }
 function provLinksDraw() {
   provLinksDrawn = true;
-  import("./provlinks.js").then(() => { window.provPrefLinksDraw(); if (setQuery) findSettings(); }, () => { provLinksDrawn = false; });
+  return import("./provlinks.js").then(() => { window.provPrefLinksDraw(); if (setQuery) findSettings(); }, () => { provLinksDrawn = false; });
 }
 
 // A tab list's keys: the arrows, Home and End move along its shown tabs,
@@ -19579,19 +19586,13 @@ function findSettings() {
 function searchSettings(q) {
   setQuery = q.trim().toLowerCase();
   if (setQuery) return findSettings();
-  const v = $("#view-settings");
-  v.classList.remove("set-searching");
-  for (const n of v.querySelectorAll(".set-miss")) n.classList.remove("set-miss");
-  window.setFolds?.(v, 1);
-  $("#setNone").hidden = true;
-  window.setFeatsFind?.([]);
-  window.findElse?.([]);
+  window.setFindEnd?.(); // before finder.js is in, nothing is marked
   setSetTab(setTab);
 }
 {
   const q = $("#setQ");
   q.oninput = () => searchSettings(q.value);
-  q.onfocus = () => import("./finder.js").catch(() => {});
+  q.onfocus = () => import("./finder.js").then(() => setFindWarm(), () => {});
   q.onkeydown = (e) => {
     if (e.key === "Escape" && q.value) {
       e.preventDefault();
@@ -19601,10 +19602,14 @@ function searchSettings(q) {
     }
   };
   let again = 0;
-  new MutationObserver(() => {
+  const redrawn = new MutationObserver(() => {
     if (!setQuery || again) return;
     again = requestAnimationFrame(() => { again = 0; if (setQuery) findSettings(); });
-  }).observe($("#view-settings"), { childList: true, subtree: true });
+  });
+  redrawn.observe($("#view-settings"), { childList: true, subtree: true });
+  // a search has read all that changed before it, and what it draws itself
+  // is no news: neither is a reason to search again
+  window.setFindDrew = () => { redrawn.takeRecords(); cancelAnimationFrame(again); again = 0; };
 }
 
 // Settings' Download source (#893): a GitHub mirror before github.com, as
@@ -21137,6 +21142,8 @@ const MASK_ACT_SUB = {
 // last 30s at once (#3469); an older one may be stale, so it waits (#4057).
 let updateBusy = false, updateLast = null;
 const updateSeq = new WeakMap(), seqOf = (r) => updateSeq.get(r) || 0;
+// a newer version this Mac's macOS is too old for: none comes until it is newer
+const heldBack = (h) => t("Up to date for macOS {have} · {v} needs macOS {needs} or newer", { have: h.have, v: h.version, needs: h.needs });
 
 async function renderUpdate(r, u) {
   const seq = seqOf(r);
@@ -21285,8 +21292,9 @@ async function renderUpdate(r, u) {
       // Stable's and Daily's say the newest out (ylspcm on X); newer than
       // the channel's, that nothing comes until it passes (realfxw on X)
       sub.textContent = t(u.ahead ? "Newer than {c}'s {d}; it updates once {c} passes it" : u.channel == "daily" ? "Up to date on Daily" : u.channel ? "Up to date on Stable" : "Up to date", { c: t(u.channel == "daily" ? "Daily" : "Stable"), d: u.latest }) + (u.newest ? " · " + t("{v} is out on Every version", { v: u.newest }) : "");
-      if (u.ahead) sub.classList.add("wraps");
-      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({ ...prefsKeep(prefs), updateChannel: "" }));
+      if (u.held) sub.textContent = heldBack(u.held);
+      if (u.ahead || u.held) sub.classList.add("wraps");
+      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({}, { updateChannel: "" }));
       btn(t("Check"), check);
       break;
     case "error":
@@ -21306,15 +21314,9 @@ async function renderUpdate(r, u) {
       if (u.latest) page();
       break;
     case "blocked": {
-      // the new version didn't start here (#894): why, and what to do
-      const b = u.blocked || {};
-      sub.textContent = b.policy
-        ? t("{v} didn't start on this computer: Windows' Smart App Control (or another app control policy) blocked the new version, which isn't signed. magpie stays on {cur}. Download it and run it yourself, or turn Smart App Control off and check again", { v: u.latest || b.version, cur: u.current })
-        : t("{v} didn't start on this computer, so magpie stays on {cur}", { v: u.latest || b.version, cur: u.current }) + (b.error ? " · " + b.error : "");
-      sub.title = b.error || u.error || "";
-      sub.classList.add("wraps");
-      if (u.url) btn(t("Download"), open);
-      btn(t("Check"), check);
+      // the new version didn't start here (#894), in versionrow.js
+      const at = seqOf(r);
+      import("./versionrow.js").then(() => r.isConnected && seqOf(r) === at && blockedRow(r, u, btn, check, open), statusErr);
       break;
     }
     case "": // not asked yet: with automatic updates off, only this asks
@@ -21398,10 +21400,18 @@ function prefsKeep(s) {
 // savePrefs sends what the page was drawn with (prefsBase) and the choice
 // made on it. Saves go one after another, each with the choices before it:
 // two quick ones (a theme, then a language) undid each other. The page is
-// drawn again once the last is in.
-let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0;
-function savePrefs(body) {
-  const change = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k])));
+// drawn again once the last is in, but not for a theme alone (prefsDraw):
+// the page and its picker show it already, and drawing every page of
+// Settings again held up its fade. sure is a choice made elsewhere, not on
+// what the page was drawn with.
+let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0, prefsDraw = false;
+function savePrefs(body, sure = {}) {
+  const change = { ...Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k]))), ...sure };
+  // Drawn rows share prefsBase, so they see the pending choice and
+  // can switch it back. Before that first draw, two choices both start
+  // from the last read. Moving their base would undo the first one.
+  if (rowsOf) Object.assign(prefsBase, change);
+  if (Object.keys(change) + "" !== "theme") prefsDraw = true;
   prefsQueued++;
   // a save waiting its turn counts as under way
   prefsQueue = writingPrefs(prefsQueue.catch(() => {}).then(async () => {
@@ -21414,14 +21424,16 @@ function savePrefs(body) {
       if (state) state.settings = prefs;
       await wordsFor(prefs.lang); // a language just picked
     } catch (e) {
-      failed = true;
+      failed = prefsDraw = true;
       statusErr(e);
     }
     if (--prefsQueued) return;
     // what is saved, a choice that failed put back
+    const draw = prefsDraw || prefs.theme !== themePicked, but = (s) => JSON.stringify({ ...s, theme: 0 });
     themePicked = null;
+    prefsDraw = false;
     const spoke = applyPrefs(prefs);
-    renderSettings();
+    if (draw || but(rowsOf) !== but(prefs)) renderSettings(); else rowsOf = prefs;
     if (spoke) { renderAgents(); providers = null; usage = null; }
     if (!failed) status(t("Saved"), "ok", 1500);
   }));
